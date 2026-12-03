@@ -174,6 +174,9 @@
 **Verification Gate:** Full custom world with custom terrain, `AEG` assets, ported DS3/Nightreign content, custom lighting, and scripted boss encounter passes pre-flight validation and launches directly into a playable session.
 
 ---
+## BONUS ** ONLY WHEN DONE **
+- **Make it able to create new map id meaning, the game can load custom map ids created by the player**
+## Decision & Blocker Log
 
 ## Architecture Audit Summary (To Be Filled in Milestone 0)
 
