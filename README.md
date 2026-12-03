@@ -1,391 +1,193 @@
-# Smithbox
-Smithbox is a modding tool for Elden Ring, Elden Ring: Nightreign, Armored Core VI, Sekiro, Dark Souls 3, Dark Souls 2, Dark Souls 1, Bloodborne, and Demon's Souls.
+# Smithbox — Elden Ring World Creator & Cross-Game Porting Suite (Master Spec & State Tracker)
 
-[![GitHub release](https://img.shields.io/github/release/vawser/Smithbox.svg)](https://github.com/vawser/Smithbox/releases/latest)
-[![Github All Releases](https://img.shields.io/github/downloads/vawser/Smithbox/total.svg)](https://github.com/vawser/Smithbox/releases/latest)
-[![Smithbox Discord](https://img.shields.io/badge/Discord%20-%237289DA.svg?&logo=discord&logoColor=white)](https://discord.gg/5p9bRKkK4J)
-
-## Key Features
-- **Map Editor**: a visual editor for editing maps.
-- **Model Editor**: a model editor for viewing and editing models. Similar to the FLVER Editor.
-- **Param Editor**: a table editor for editing parameters, which contain most of the data that defines each game.
-- **Text Editor**: an editor for editing text localization.
-- **Graphics Param Editor**: an editor for editing GPARAM files.
-- **Material Editor**: an editor for editing MTD and MATBIN materials.
-- **Texture Viewer**: a simple to use viewer for looking and extracting textures.
-- **File Browser**: a browser of the files contained within the data directory, plus the project directory. Allows easy extraction.
-- **Havok Editor**: an editor for editing HKX files. Supports ER and NR projects only.
-- **Time Act Editor**: an editor for editing TAE files. Includes animation playback.
-
-You no longer need to unpack a game for any of the editors.
-
-## Usage
-Once installed, click the **Smithbox.Vulkan.exe** to launch the fully featured version of Smithbox.
-
-If your computer cannot use Vulkan (old graphics card), you should use **Smithbox.OpenGL.exe**. 
-This provides most of the features of Smithbox, except for anything to do with the viewport, which mostly affects the Map and Model Editor.
-
-## Links
-Smithbox is a fork of the [DSMapStudio repository](https://github.com/soulsmods/DSMapStudio).
-
-### Smithbox Tutorials
-You can find helpful information and guides/tutorials about Smithbox at [soulsmodding.com](https://www.soulsmodding.com/doku.php?id=smithbox).
-
-### Unpacking Files
-If you want to unpack games files, you should use [Nuxe](https://github.com/JKAnderson/Nuxe/releases).
-
-### Scripts
-If you want to edit EMEVD scripts, you should use [DarkScript3](https://github.com/AinTunez/DarkScript3).
-
-If you want to edit ESD scripts, you should use [ESDLang](https://github.com/thefifthmatt/ESDLang) or [ESDStudio](https://github.com/GompDS/ESDStudio) if you want a GUI interface.
-
-## License
-Smithbox is licensed under the [GNU General Public License v3.0 or later](LICENSE).
-
-Smithbox is a fork of DSMapStudio, whose code (Copyright (c) 2018 Katalash, Meowmaritus) is used under the MIT License. Third-party components and their licenses are listed in [Licenses](src/Smithbox.Data/Licenses), which is also included in each release.
-
-Smithbox does not include Oodle. Projects for games that use it copy `oo2core` from the game folder automatically.
-
-## Support
-If you enjoy Smithbox, feel free to support me (Vawser) via [Ko-fi](https://ko-fi.com/vawser)!
-
-## Troubleshooting
-### My game is telling me there is a 'Save Corruption' error when I launch my mod.
-
-This is an issue with your mod launch setup. For most modern games, it is recommended that you use [ME3](https://github.com/garyttierney/me3) to launch your mods. Smithbox has support for creating a ME3 profile built-in.
-
-For DS1, DS2 and pre 1.15.2 DS3, you will still need to use ModEngine2 or other mod launching solutions. In this case, you typically need to run the game with vanilla once when creating a new character. And then enable any mods. 
-
-### Smithbox starts and then immediately closes
-
-This is likely due to your graphics card lacking support for Vulkan. By default Smithbox will launch and try and use the Vulkan backend. 
-
-If this occurs, you can go to %AppData%\Local\Smithbox\Configuration, open the Configuration.json file with a text editor, and then change the System_RenderingBackend variable to 0. This will make Smithbox use the OpenGL backend, which is supported by almost all graphics cards (however it will disable viewport functionality).
-
-### Smithbox displays an error message box when I do X action
-
-If you experience a crash, please report it to the [Smithbox Discord](https://discord.gg/5p9bRKkK4J) or post the error message in the Issues tab in this repository. This will help me find and fix the causes of such crashes.
-
-### How do I use the latest build of Smithbox
-
-To download the latest build of Smithbox, outside of the official releases, click on the green tick next to the latest commit when viewing the repository. Click on Details, and then on Summary. Scroll down, and you will see a link starting with: Smithbox-SHA, click on it to download the latest  build. 
-
-Note: you will need a Github account to be able to navigate into the Github Actions page and download the build.
-
-The latest build may be incomplete, as it is the in-development build of Smithbox, but it does allow you to immediately benefit from new additions and changes, whereas the official builds are only created when a substantial amount of changes has been finished.
-
-## Credits (Smithbox)
-* Vawser 
-* ivi 
-* nex3 
-* gixxpunk 
-* Strackeror 
-* FireWolf700 
-* GoogleBen 
-* LordExelot 
-* Pear0533 
-* Metito 
-* WarpZehpyr 
-* twistedgwazi 
-* FeeeeK 
-* colaaaaaa123 
-* alson041 
-* gracenotes 
-
-## Credits (DSMapStudio)
-* Katalash
-* philiquaz
-* george
-* thefifthmatt
-* TKGP
-* Nordgaren
-* [Pav](https://github.com/JohrnaJohrna)
-* [Meowmaritus](https://github.com/meowmaritus)
-* [PredatorCZ](https://github.com/PredatorCZ)
-* [Horkrux](https://github.com/horkrux)
-* Shadowth117
-
-## Libraries
-Smithbox utilises the following libraries and projects:
-* [SoulsFormats](https://github.com/JKAnderson/SoulsFormats) - Credit to TKGP
-* [SoapstoneLib](https://github.com/soulsmods/SoapstoneLib) - Credit to gracenotes
-* [HKLib](https://github.com/The12thAvenger/HKLib) - Credit to The12thAvenger
-* [Hexa.NET.ImGui](https://github.com/HexaEngine/Hexa.NET.ImGui) - Credit to JunaMeinhold
-* [Tracy Profiler](https://github.com/wolfpld/tracy)
-* [Veldrid](https://github.com/veldrid/veldrid)
-
-## Requirements
-* Windows 7/8/8.1/10/11 (64-bit only)
-* [Visual C++ Redistributable x64](https://aka.ms/vs/16/release/vc_redist.x64.exe)
-* For the error message "You must install or update .NET to run this application", use these exact download links. It is not enough to install the default .NET runtime.
-  * [Microsoft .NET Core 7.0 Desktop Runtime](https://aka.ms/dotnet/7.0/windowsdesktop-runtime-win-x64.exe)
-  * [Microsoft .NET Core 7.0 ASP.NET Core Runtime](https://aka.ms/dotnet/7.0/aspnetcore-runtime-win-x64.exe)
-* A Vulkan 1.3 compatible graphics card with up to date graphics drivers: NVIDIA Maxwell (900 series) and newer or AMD Polaris (Radeon 400 series) and newer.
-* Intel GPUs currently don't seem to be working properly. At the moment you will need a dedicated NVIDIA or AMD GPU.
-* A 4GB (8GB recommended) of VRAM if modding DS3/BB/Sekiro/ER maps due to huge map sizes.
-
-## AI Disclaimer
-Claude Code with Opus 5.5 has been used to generate code and metadata within Smithbox.
-
-
-
-## READ THIS ONLY FOR GEMINI, CLAUDE AND CHATGPT!!!!
-# Smithbox — Advanced Havok Collision Generator
-
-## Project Objective
-
-Extend Smithbox with a comprehensive collision-generation and editing system that allows users to create new game-compatible collision geometry from existing 3D models.
-
-The goal is to make it possible to create custom environments and collision structures without relying entirely on existing game collision assets.
-
-The implementation must integrate with Smithbox's existing architecture, serialization systems, Havok libraries and game-specific formats.
-
-**Do not rewrite existing systems unnecessarily. Extend and improve the existing implementation wherever possible.**
+> **Instructions for AI Orchestrator (Gemini Neon):**
+> This document is the single source of truth for building a complete **Elden Ring World Creation, Asset Kitbashing, Script Editing, and Cross-Game Porting Suite** inside Smithbox.
+> 1. **Update the Live State Tracker** below after every completed task, build check, or discovered blocker.
+> 2. **Follow Vertical Slices strictly.** Do not start Milestone $N+1$ until Milestone $N$ builds cleanly and passes its Verification Gate.
+> 3. **Elden Ring Target Architecture.** Target Elden Ring formats exclusively as the output (`MSBE`, `FLVER2`, `MATBIN`, **Havok 2018 `hknp`**, `EMEVD`, `NVA`/`nvmhktbnd`, `GPARAM`, `BTL`, `AEG`).
+> 4. **Extend, Don't Rewrite.** Reuse Smithbox's existing `SoulsFormats`, `HKLib`, `Veldrid`, `Hexa.NET.ImGui`, Param Editor, and Alias systems.
 
 ---
 
-## Phase 1 — Source Code Investigation
+## Live State Tracker
 
-Before implementing anything:
+| Field | Status |
+| :--- | :--- |
+| **Current Milestone** | Milestone 0 — Repository Investigation & Architecture Audit |
+| **Active Task** | `M0.1` — Inspect Smithbox ER Map Editor, `MSBE`, `AEG` Asset pipeline, and `HKLib` Havok 2018 (`hknp`) support |
+| **Last Verified Build** | `Not yet built` |
+| **Current Blockers** | `None` |
+| **Next Immediate Action** | Complete `M0.1`–`M0.4` and populate the Architecture Audit Summary below. |
 
-1. Inspect the complete Smithbox repository.
-2. Identify the existing Havok implementation and its dependencies.
-3. Locate the current Collision Generator implementation.
-4. Investigate `hknpCollisionMeshBuilder.cs`.
-5. Identify how FLVER geometry is loaded and represented internally.
-6. Identify how existing collision files are deserialized and serialized.
-7. Investigate how Smithbox handles different FromSoftware games.
-8. Identify the existing collision formats supported by each game.
-9. Determine which collision formats can currently be generated, edited and exported.
-10. Document limitations in the existing implementation.
-
-Do not begin rewriting the collision generator before understanding the existing implementation.
-
-### Expected result
-
-Produce a technical report identifying:
-- Existing reusable components.
-- Missing functionality.
-- Format compatibility limitations.
-- Files that need modification.
-- New components that need to be created.
+### Progress Legend
+- `[ ]` Not started
+- `[~]` In progress
+- `[x]` Completed & verified
+- `[!]` Blocked (must document in **Decision & Blocker Log**)
 
 ---
 
-## Phase 2 — Model-to-Collision Geometry
+## Architecture & Scope Guardrails
 
-Implement a system that extracts geometry from existing 3D models.
-
-The system must:
-
-1. Allow users to select a model as the collision source.
-2. Extract vertex positions.
-3. Extract triangle indices.
-4. Apply the correct object transformations.
-5. Handle multiple mesh sections.
-6. Handle multiple model parts.
-7. Remove invalid geometry.
-8. Detect degenerate triangles.
-9. Handle duplicate vertices where appropriate.
-10. Preserve relevant surface assignments.
-
-The extracted geometry must be independent of the original rendering representation.
-
-Users should be able to generate collision geometry from existing FLVER models.
+1. **Havok Version Lock (Critical):** Elden Ring uses **Havok 2018 (`hknp`)** (`hknpCompressedMeshShape`, `fsnpCustomParamCompressedMeshShape`, `hknpStaticCompoundShape`, `hknpExternMeshShape`) inside `hkxbhd`/`hkxbdt` (map collision) and `.geomhkxbnd.dcx` (asset collision). Do **not** emit DS3 Havok 2014 (`hkp`) collision for Elden Ring runtime files.
+2. **Leverage Elden Ring's `AEG` System:** Unlike DS3, Elden Ring's `Asset` (`AEGxxx_xxx`) objects bundle their own `.geomhkxbnd.dcx` Havok collision. The **Asset Tab** must prioritize `AEG` assets so users can drag-and-drop props, ruins, and structures with **working collision already attached**, while still supporting `MapPiece` kitbashing + custom Havok baking.
+3. **No Reinventing Blender:** Do **not** build manual vertex-sculpting or UV-unwrapping tools. Smithbox handles **procedural/custom shape generation, kitbashing, placement, Havok collision/navmesh baking, scripting, lighting, and cross-game porting**.
+4. **In-Editor Workflow:** Creating a new world/map ID, placing collision-ready assets, generating custom shapes/terrain, writing EMEVD/Lua scripts, porting enemies/assets from DS3/Nightreign, and launching a playtest must happen **entirely inside Smithbox**.
+5. **Incremental Verification:** Every milestone ends with a **Verification Gate** (unit/round-trip test + in-game Elden Ring test via ModEngine2/3). Never mark a milestone complete based solely on successful serialization.
+6. **Clean Namespace Separation:** Keep new modules cleanly isolated under a dedicated namespace (e.g., `Smithbox.ERWorldCreator` or `StudioCore.Editors.MapEditor.ERWorldCreator`).
 
 ---
 
-## Phase 3 — Collision Geometry Generation
+## Milestone 0 — Repository Investigation & Architecture Audit
 
-Develop a collision-generation pipeline.
+**Objective:** Audit Smithbox's existing Elden Ring capabilities before writing feature code.
 
-Implement:
+- [ ] `M0.1` Inspect Smithbox's `MapEditor`, `ModelEditor`, `ParamEditor`, `SoulsFormats` (`MSBE`, `FLVER2`, `MATBIN`, `EMEVD`, `GPARAM`, `BTL`), and `Alias` systems for Elden Ring.
+- [ ] `M0.2` Audit `HKLib` / `SoulsFormats` support for **Havok 2018 (`hknp`)** serialization/deserialization (map `h*`/`l*` `.hkx`, asset `.geomhkxbnd.dcx`, and navmesh `.nva`/`.nvmhktbnd`). Identify existing builders vs. missing packing logic.
+- [ ] `M0.3` Audit Elden Ring's **New Map ID** requirements: document what `MSBE`, `WorldMap`, `MapName` FMGs, `GPARAM`, and `regulation.bin` params (`WorldMapPointParam`, `BonfireWarpParam`, `LoadBalancerDrawDistScaleParam`, etc.) are required to register a brand-new map ID or overworld tile (`m60_XX_XX_00` / `mXX_XX_XX_XX`), and whether a runtime DLL hook is needed for unregistered map IDs.
+- [ ] `M0.4` Document findings in the **Architecture Audit Summary** section at the bottom of this file.
 
-1. Triangle mesh construction.
-2. Vertex deduplication.
-3. Geometry validation.
-4. Bounding-box calculation.
-5. BVH construction.
-6. Mesh partitioning and section management.
-7. Required Havok vertex and index representations.
-8. Collision shape construction.
-9. Required spatial acceleration structures.
-
-Reuse Smithbox's existing Havok collision-building functionality wherever possible.
-
-The generator must not produce incomplete collision structures.
+**Verification Gate:** Architecture Audit Summary is populated and the existing Smithbox solution compiles cleanly.
 
 ---
 
-## Phase 4 — Havok Format Support
+## Milestone 1 — Vertical Slice: "New World & Custom Shapes" (Map Scaffolder + Havok `hknp` Generator)
 
-Investigate and implement support for the relevant Havok collision formats.
+**Objective:** Prove the end-to-end Elden Ring world pipeline works in-game. A user can create a brand-new map ID (or clean overworld/dungeon slot), generate custom shapes, bake Havok 2018 collision, and physically stand on it in Elden Ring.
 
-Prioritize:
+### 1A. New World & Map ID Scaffolder
+- [ ] `M1.1` Build a **"New World / New Map ID" Wizard** supporting:
+  - **Legacy Dungeon / Standalone Map** (`mXX_XX_XX_XX`)
+  - **Overworld Tile Grid** (`m60_XX_XX_00` single or multi-tile starter)
+  - Automatic ID conflict checking against vanilla Elden Ring maps.
+- [ ] `M1.2` Generate minimal valid boilerplate files: `MSBE` (with default player spawn & Site of Grace), baseline `GPARAM` (visible daylight/skybox), empty `BTL`, empty `EMEVD`, and map/collision binders.
+- [ ] `M1.3` Auto-register the new map in `regulation.bin` (`BonfireWarpParam`, `WorldMapPointParam`, etc.) and `MapName` FMGs so the player can warp directly into the new world.
 
-- `hknpExternMeshShape`
-- `fsnpCustomParamCompressedMeshShape`
+### 1B. Custom Shape & Terrain Generator
+- [ ] `M1.4` Build a **Custom Shape Generator** panel in the Map Editor viewport with live parameters (dimensions, segments, bevel/step count, UV scale, `MATBIN` material preset):
+  - **Primitives:** Box/Floor, Wall, Cylinder/Pillar, Ramp, Archway, Stairs (straight & spiral).
+  - **Basic Terrain Patch:** Subdivided grid plane with procedural height/noise or simple brush-elevation for quick outdoor ground.
+- [ ] `M1.5` Export generated shapes directly as valid Elden Ring `FLVER2` meshes referencing valid `MATBIN` shaders + `TPF` textures, auto-registered in `MSBE`.
 
-Investigate the requirements of each format independently.
+### 1C. Havok 2018 (`hknp`) Collision Generator
+- [ ] `M1.6` Build geometry extractor: extract world-space vertices/indices from selected `FLVER2` shapes/map pieces, deduplicate vertices, and strip degenerate triangles.
+- [ ] `M1.7` Implement **Havok 2018 (`hknp`) Collision Builder**: generate valid Hi-res (`h*`) and Lo-res (`l*`) collision `.hkx` meshes (and optional `.geomhkxbnd.dcx` for custom reusable assets) with valid bounding volumes, BVH acceleration, and assignable surface/hit-material presets (Stone, Grass, Wood, Water, Killplane, Camera-Ignore).
+- [ ] `M1.8` Auto-wire `MSBE` collision parts, `DrawGroups` / `DispGroups`, and add viewport collision visualization modes (Wireframe, Combined, Bounding Volumes) + round-trip validator.
 
-For each supported format:
-
-1. Identify its required serialized structures.
-2. Identify its vertex representation.
-3. Identify its triangle representation.
-4. Implement the required spatial structures.
-5. Handle compression where applicable.
-6. Preserve required game-specific properties.
-7. Implement serialization.
-8. Validate generated files by reopening them.
-
-Do not assume that a collision generated for one FromSoftware game is compatible with another.
-
-Implement game-specific format handling where necessary.
-
-### Hit-material support
-
-Investigate FromSoftware-specific hit-material information.
-
-The system should eventually support:
-- Surface material assignments.
-- Collision flags.
-- Surface identifiers.
-- Relevant game-specific collision parameters.
-
-Do not silently discard unsupported properties.
+**Verification Gate:** Newly created Map ID loads in Elden Ring via ModEngine2/3; player spawns on custom-generated shapes/stairs, sees lit `MATBIN` textures, walks/jumps without falling through, and camera collides properly.
 
 ---
 
-## Phase 5 — Collision Editing Interface
+## Milestone 2 — Collision-Ready Asset Tab & Drag-and-Drop World Building
 
-Create an integrated Collision Generator interface.
+**Objective:** Provide a Unity/Unreal-style **Asset Tab** where users browse all Elden Ring assets with visual thumbnails and drag-and-drop models into the viewport **with collisions already active**.
 
-Users should be able to:
+### 2A. Global Asset Indexer & Categorized Asset Tab
+- [ ] `M2.1` Build a background indexer scanning Elden Ring's `asset/aeg/` (`AEG` models with built-in `.geomhkxbnd.dcx` collision), `map/` (`MapPiece`), and `chr/` (`Enemy`) archives, paired with Smithbox Alias names and tags.
+- [ ] `M2.2` Create a docked **Asset Tab** UI with instant search, favorites, and filters:
+  - **Collision-Ready Assets (`AEG`)** — ruins, rocks, trees, architecture, props (badge indicating built-in Havok collision).
+  - **Map Pieces (`MapPiece`)** — large architectural chunks from any vanilla map.
+  - **Enemies & NPCs (`chr`)** — bosses, mobs, wildlife.
+  - **Custom Prefabs** — user-saved multi-asset groups.
 
-1. Select a source model.
-2. Generate collision geometry.
-3. Preview the result.
-4. Inspect generated triangles.
-5. Inspect bounding volumes.
-6. Inspect individual collision sections.
-7. Assign supported collision properties.
-8. Regenerate collision geometry.
-9. Export the result.
+### 2B. On-Demand Thumbnail Baker
+- [ ] `M2.3` Use Smithbox's existing `Veldrid` renderer with an offscreen camera to render 128×128 preview thumbnails on demand as the user scrolls, caching PNGs to disk.
 
-### Viewport requirements
+### 2C. Drag-and-Drop Placement & Snapping
+- [ ] `M2.4` Implement ImGui drag-and-drop (`BeginDragDropSource` on Asset Tab tiles → `BeginDragDropTarget` on the 3D Map Viewport).
+- [ ] `M2.5` Implement viewport raycasting on drop to snap assets cleanly onto existing terrain/collision, with toggleable **Grid Snap**, **Surface Normal Alignment**, and **Random Rotation/Scale** (for foliage/rocks).
+- [ ] `M2.6` Automate `MSBE` registration:
+  - For **`AEG` Assets**: auto-register `Model.Asset` + `Part.Asset` with collision active immediately (no manual baking required).
+  - For **`MapPiece`s**: auto-copy `FLVER2` + required `TPF`/`MATBIN` dependencies into the target map and flag for Havok collision baking.
+- [ ] `M2.7` Add **Prefab / Multi-Asset Grouping**: allow selecting multiple placed assets and saving them as a reusable prefab in the Asset Tab.
 
-Implement visualization modes:
-
-- Rendered model.
-- Collision geometry.
-- Combined model and collision.
-- Wireframe collision.
-- Bounding-volume visualization.
-
-The collision preview must update when the generated geometry changes.
+**Verification Gate:** User drags `AEG` ruins, trees, and a Limgrave castle wall from the Asset Tab into the custom world; `AEG` assets have immediate solid collision in-game without extra steps, and `MapPiece`s render with textures and baked collision.
 
 ---
 
-## Phase 6 — Manual Collision Editing
+## Milestone 3 — Navmesh Generation & Enemy Placement
 
-Extend the generator beyond automatic collision creation.
+**Objective:** Allow dropping enemies into the custom world with working pathfinding, AI scripts, and VFX.
 
-Investigate implementing:
+### 3A. Elden Ring Navmesh (`NVA` / `nvmhktbnd`) Generator
+- [ ] `M3.1` Implement a walkable-surface navmesh generator from the map's collision geometry (filtering by slope angle, step height, and agent radius).
+- [ ] `M3.2` Export Elden Ring-compatible navmesh data (`NVA` + Havok AI `nvmhktbnd.dcx`) and link it in `MSBE` so enemies navigate across custom terrain, stairs, and `AEG` structures.
 
-1. Manual vertex editing.
-2. Triangle selection.
-3. Triangle removal.
-4. Collision geometry transformations.
-5. Collision mesh simplification.
-6. Collision section editing.
-7. Surface assignment editing.
-8. Collision geometry replacement.
+### 3B. One-Click Enemy Importer
+- [ ] `M3.3` Automate `MSBE` enemy registration: add `Model.Enemy` + `Part.Enemy`, assign valid `NpcParamID` / `NpcThinkParamID`, auto-assign conflict-free `EntityID`s, and wire `DrawGroups` / `CollisionName`.
+- [ ] `M3.4` Automatically pull required AI (`luabnd.dcx`) and VFX (`ffxbnd.dcx`) dependencies if the enemy relies on map-specific scripts or effects.
 
-Users should be able to modify automatically generated collision geometry before exporting it.
+**Verification Gate:** User drags enemies into the custom world; in-game, they patrol, chase the player across custom shapes/navmesh, climb stairs, and attack with full VFX.
 
 ---
 
-## Phase 7 — Collision Validation
+## Milestone 4 — Integrated Script Editor (`EMEVD` + Lua AI + Visual Templates)
 
-Implement a validation system that checks generated collision files.
+**Objective:** Provide a built-in Script Editor inside Smithbox so users can author world events, bosses, warps, and AI behaviors without leaving the editor.
 
-Check for:
+### 4A. Code Editor Panel (`EMEVD` & Lua)
+- [ ] `M4.1` Build a docked **Script Editor** tab supporting:
+  - **EMEVD Event Scripts** (DarkScript3-compatible JS/EMEDF syntax) compiled directly to `.emevd.dcx`.
+  - **Lua AI Scripts** (`.lua` inside `.luabnd.dcx`) with syntax highlighting, line numbers, error diagnostics, and save/compile buttons.
+- [ ] `M4.2` Add **Viewport-to-Script Entity Picker**: click any `Region`, `Enemy`, `Asset`, or `Site of Grace` in the 3D viewport to copy/insert its `EntityID` directly into the active script.
 
-- Invalid vertex indices.
-- Degenerate triangles.
-- Invalid bounding volumes.
-- Missing spatial structures.
-- Invalid section references.
-- Unsupported collision properties.
-- Serialization errors.
-- Incorrect game-format compatibility.
+### 4B. Visual Event Template Builder
+- [ ] `M4.3` Add a **Template Generator** toolbar that injects clean, editable EMEVD code for common gameplay loops:
+  - **Boss Encounter:** Fog wall + Trigger Region + Boss HP bar + Music + Victory Flag + Item/Rune Reward.
+  - **Ambush / Spawn Trigger:** Player enters Region → Enable Enemy / Play animation.
+  - **Interactive Object:** Pull lever / open door / chest → Set Event Flag + play animation.
+  - **Site of Grace & Warp:** Register a functional resting/fast-travel Grace and optional Sending Gate warp to/from vanilla Elden Ring.
 
-Display understandable error messages.
-
-A collision file must not be marked as valid merely because it successfully serialized.
-
----
-
-## Phase 8 — Export and Integration
-
-Implement integration with Smithbox's existing project and map workflows.
-
-The user should be able to:
-
-1. Generate collision geometry.
-2. Export it into the appropriate game-compatible format.
-3. Add the generated collision resource to a project.
-4. Associate it with the appropriate map structures.
-5. Reopen the exported collision in Smithbox.
-6. Validate the resulting resource.
-
-Investigate any additional map registration or resource-reference requirements for each supported game.
+**Verification Gate:** User creates a Site of Grace, a trigger-box ambush, and a full boss encounter using the Script Editor; compiles with zero errors and runs cleanly in-game.
 
 ---
 
-## Phase 9 — Testing
+## Milestone 5 — Automatic Cross-Game Porting Pipeline (DS3 / Nightreign → Elden Ring)
 
-Create a test suite using existing collision resources.
+**Objective:** Automate porting models, assets, and enemies from **Dark Souls 3**, **Elden Ring: Nightreign**, and other supported FromSoftware titles directly into Elden Ring inside Smithbox.
 
-Test:
+### 5A. Source Game Indexer & Asset Importer
+- [ ] `M5.1` Add a **Cross-Game Porting** panel where the user points to their DS3 / Nightreign / Sekiro game directories (or unpacked folders) and browses port candidates.
 
-1. Reading existing collision files.
-2. Extracting collision geometry.
-3. Generating collision from a model.
-4. Building spatial structures.
-5. Serializing generated collision.
-6. Reopening generated collision.
-7. Comparing generated and reopened geometry.
-8. Testing different game formats.
-9. Testing invalid input geometry.
-10. Testing large collision meshes.
+### 5B. Model, Material (`MTD` → `MATBIN`), & Texture Conversion
+- [ ] `M5.2` **FLVER2 Conversion:** Convert source `FLVER2` meshes to Elden Ring `FLVER2` format (fixing bone weights, vertex buffers, and bounding boxes).
+- [ ] `M5.3` **Material Remapping:** Automatically map DS3 `.mtd` shaders (and Nightreign `.matbin` differences) to valid Elden Ring `.matbin` presets and repack textures into ER `.tpf.dcx` / `.texbnd.dcx`.
+- [ ] `M5.4` **Auto-Collision Wrapping:** Optionally wrap ported static props/architecture as custom Elden Ring `AEG` assets with freshly baked `hknp` `.geomhkxbnd.dcx` collision so they appear in the Asset Tab.
 
-Never rely exclusively on successful serialization as proof of compatibility.
+### 5C. Enemy & Boss Porting (Skeleton, Animations, TAE, Params)
+- [ ] `M5.5` **Havok Skeleton & Animation Upgrade:** Automate Havok 2014 (DS3) → Havok 2018 (ER) conversion (and Nightreign → ER compatibility patching) for skeletons and `.hkx` animations, packing into `anibnd.dcx` / `chrbnd.dcx`.
+- [ ] `M5.6` **TAE & Sound Remapping:** Remap source `TAE` event IDs/structures to Elden Ring's TAE layout, strip incompatible events, and map sound/VFX hooks to valid ER IDs or fallback templates.
+- [ ] `M5.7` **Param & AI Scaffolding:** Auto-generate starter `NpcParam`, `NpcThinkParam`, and `AtkParam_Npc` rows in `regulation.bin` and attach a working AI script (ported Lua or selectable ER AI template).
 
-Where possible, test generated collision resources in the actual target game.
+**Verification Gate:** User selects a DS3 architectural piece and a DS3/Nightreign enemy in the Porting panel; both convert automatically, appear in the custom Elden Ring world with intact textures, animations, hitboxes, and collision, and function in-game.
 
 ---
 
-## Development Rules
+## Milestone 6 — Atmosphere, Lighting, & One-Click Playtest Polish
 
-- Preserve Smithbox's existing architecture.
-- Follow existing C# coding conventions.
-- Reuse existing Havok libraries and serialization systems.
-- Avoid introducing unnecessary dependencies.
-- Do not duplicate existing functionality.
-- Do not hardcode assumptions that apply only to one game.
-- Keep game-specific implementations separated where necessary.
-- Maintain compatibility with existing Smithbox features.
-- Document unsupported formats and properties.
-- Implement features incrementally.
-- Build and test after each major implementation stage.
-- Do not claim a feature is complete without testing it.
+**Objective:** Give the custom world professional atmosphere and a fast iteration loop.
 
-## Final Objective
+- [ ] `M6.1` **Quick Atmosphere & Skybox Presets (`GPARAM`):** One-click presets (Limgrave Noon, Caelid Scarlet Sky, Liurnia Fog, Leyndell Dusk, Nokron Underground, Pitch-Black Dungeon) with live sliders for fog distance, sun angle, and ambient color.
+- [ ] `M6.2` **Point/Spot Light Placer (`BTL`):** Drag-and-drop torches, braziers, and custom `BTL` lights with live viewport radius preview.
+- [ ] `M6.3` **World Validator & One-Click Playtest:** Pre-flight check (missing `EntityID`s, unbaked `MapPiece`s, broken `MATBIN` references, EMEVD syntax errors) + one-click launch into Elden Ring via ModEngine2/3 directly to the custom map's Site of Grace.
 
-Deliver a functional collision-generation environment integrated into Smithbox.
+**Verification Gate:** Full custom world with custom terrain, `AEG` assets, ported DS3/Nightreign content, custom lighting, and scripted boss encounter passes pre-flight validation and launches directly into a playable session.
 
-A user should be able to select an existing 3D model, generate new collision geometry, inspect and edit that geometry, assign supported collision properties, export the collision into a compatible game format and validate the resulting resource.
+---
 
-The system should establish the foundation for creating entirely new playable environments in FromSoftware games.
+## Architecture Audit Summary (To Be Filled in Milestone 0)
+
+- **Existing Reusable Components:** *(Pending M0)*
+- **Missing Functionality:** *(Pending M0)*
+- **Havok 2018 (`hknp`) Strategy:** *(Pending M0)*
+- **New Map ID Registration Strategy:** *(Pending M0)*
+- **Files to Modify:** *(Pending M0)*
+- **New Modules to Create:** *(Pending M0)*
+
+---
+
+## Decision & Blocker Log
+
+| Date | Milestone | Entry / Decision / Blocker | Resolution |
+| :--- | :--- | :--- | :--- |
+| *YYYY-MM-DD* | `M0` | *Log architectural decisions, format quirks, and blockers here.* | *Open* |
