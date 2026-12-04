@@ -42,6 +42,16 @@ public class MapToolWindow
                 GUI.Tooltip("Open and focus the DS3 Map Creator panel in the Tools window.");
             }
 
+            if (View.ERWorldCreatorTool.CanUse())
+            {
+                if (ImGui.MenuItem("ER World Creator##erWorldCreatorMenu"))
+                {
+                    CFG.Current.Interface_MapEditor_ToolWindow = true;
+                    View.ERWorldCreatorTool.RequestFocus();
+                }
+                GUI.Tooltip("Open and focus the Elden Ring World Creator panel in the Tools window.");
+            }
+
             if (Project.Descriptor.ProjectType is ProjectType.ER 
                 or ProjectType.NR)
             {
@@ -158,6 +168,20 @@ public class MapToolWindow
             if (ToolSections.Header("DS3 Map Creator##ds3MapCreatorHeader"))
             {
                 View.DS3MapCreatorTool.OnToolWindow();
+            }
+        }
+
+        if (View.ERWorldCreatorTool.CanUse())
+        {
+            if (View.ERWorldCreatorTool.FocusRequested)
+            {
+                ToolSections.Focus();
+                View.ERWorldCreatorTool.FocusRequested = false;
+            }
+
+            if (ToolSections.Header("ER World Creator##erWorldCreatorHeader"))
+            {
+                View.ERWorldCreatorTool.OnToolWindow();
             }
         }
 

@@ -137,6 +137,10 @@
     <Folder Include="Editors\Time Act Editor\Tools\" />
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\native\win-x64\ERMapMounter.dll')">
+    <None Include="..\native\win-x64\ERMapMounter.dll" Link="native\win-x64\ERMapMounter.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="StudioCore.Application" />
     <Using Include="StudioCore.Interface" />

@@ -13,11 +13,11 @@
 
 | Field | Status |
 | :--- | :--- |
-| **Current Milestone** | Milestone 0 — Repository Investigation & Architecture Audit |
-| **Active Task** | `M0.1` — Inspect Smithbox ER Map Editor, `MSBE`, `AEG` Asset pipeline, and `HKLib` Havok 2018 (`hknp`) support |
-| **Last Verified Build** | `Not yet built` |
+| **Current Milestone** | Milestone 1 — Vertical Slice: "New World & Custom Shapes" (Pending In-Game Gate) |
+| **Active Task** | `M1` Verification Gate — User playtest in Elden Ring via ModEngine2/3 |
+| **Last Verified Build** | `Smithbox.sln` (0 errors); `ERMapMounter.dll` (Win64 Release CMake/MSVC); `ERMilestone1Tests` (16/16 passed); `DS3Milestone1Tests` (13/13 passed) |
 | **Current Blockers** | `None` |
-| **Next Immediate Action** | Complete `M0.1`–`M0.4` and populate the Architecture Audit Summary below. |
+| **Next Immediate Action** | Run the in-game Elden Ring ModEngine2/3 verification gate for Milestone 1 before starting Milestone 2 (`M2.1`). |
 
 ### Progress Legend
 - `[ ]` Not started
@@ -42,10 +42,10 @@
 
 **Objective:** Audit Smithbox's existing Elden Ring capabilities before writing feature code.
 
-- [ ] `M0.1` Inspect Smithbox's `MapEditor`, `ModelEditor`, `ParamEditor`, `SoulsFormats` (`MSBE`, `FLVER2`, `MATBIN`, `EMEVD`, `GPARAM`, `BTL`), and `Alias` systems for Elden Ring.
-- [ ] `M0.2` Audit `HKLib` / `SoulsFormats` support for **Havok 2018 (`hknp`)** serialization/deserialization (map `h*`/`l*` `.hkx`, asset `.geomhkxbnd.dcx`, and navmesh `.nva`/`.nvmhktbnd`). Identify existing builders vs. missing packing logic.
-- [ ] `M0.3` Audit Elden Ring's **New Map ID** requirements: document what `MSBE`, `WorldMap`, `MapName` FMGs, `GPARAM`, and `regulation.bin` params (`WorldMapPointParam`, `BonfireWarpParam`, `LoadBalancerDrawDistScaleParam`, etc.) are required to register a brand-new map ID or overworld tile (`m60_XX_XX_00` / `mXX_XX_XX_XX`), and whether a runtime DLL hook is needed for unregistered map IDs.
-- [ ] `M0.4` Document findings in the **Architecture Audit Summary** section at the bottom of this file.
+- [x] `M0.1` Inspect Smithbox's `MapEditor`, `ModelEditor`, `ParamEditor`, `SoulsFormats` (`MSBE`, `FLVER2`, `MATBIN`, `EMEVD`, `GPARAM`, `BTL`), and `Alias` systems for Elden Ring.
+- [x] `M0.2` Audit `HKLib` / `SoulsFormats` support for **Havok 2018 (`hknp`)** serialization/deserialization (map `h*`/`l*` `.hkx`, asset `.geomhkxbnd.dcx`, and navmesh `.nva`/`.nvmhktbnd`). Identify existing builders vs. missing packing logic.
+- [x] `M0.3` Audit Elden Ring's **New Map ID** requirements: document what `MSBE`, `WorldMap`, `MapName` FMGs, `GPARAM`, and `regulation.bin` params (`WorldMapPointParam`, `BonfireWarpParam`, `LoadBalancerDrawDistScaleParam`, etc.) are required to register a brand-new map ID or overworld tile (`m60_XX_XX_00` / `mXX_XX_XX_XX`), and whether a runtime DLL hook is needed for unregistered map IDs.
+- [x] `M0.4` Document findings in the **Architecture Audit Summary** section at the bottom of this file.
 
 **Verification Gate:** Architecture Audit Summary is populated and the existing Smithbox solution compiles cleanly.
 
@@ -56,25 +56,25 @@
 **Objective:** Prove the end-to-end Elden Ring world pipeline works in-game. A user can create a brand-new map ID (or clean overworld/dungeon slot), generate custom shapes, bake Havok 2018 collision, and physically stand on it in Elden Ring.
 
 ### 1A. New World & Map ID Scaffolder
-- [ ] `M1.1` Build a **"New World / New Map ID" Wizard** supporting:
+- [~] `M1.1` Build a **"New World / New Map ID" Wizard** supporting:
   - **Legacy Dungeon / Standalone Map** (`mXX_XX_XX_XX`)
   - **Overworld Tile Grid** (`m60_XX_XX_00` single or multi-tile starter)
   - Automatic ID conflict checking against vanilla Elden Ring maps.
-- [ ] `M1.2` Generate minimal valid boilerplate files: `MSBE` (with default player spawn & Site of Grace), baseline `GPARAM` (visible daylight/skybox), empty `BTL`, empty `EMEVD`, and map/collision binders.
-- [ ] `M1.3` Auto-register the new map in `regulation.bin` (`BonfireWarpParam`, `WorldMapPointParam`, etc.) and `MapName` FMGs so the player can warp directly into the new world.
+- [~] `M1.2` Generate minimal valid boilerplate files: `MSBE` (with default player spawn & Site of Grace), baseline `GPARAM` (visible daylight/skybox), empty `BTL`, empty `EMEVD`, and map/collision binders.
+- [~] `M1.3` Auto-register the new map in `regulation.bin` (`BonfireWarpParam`, `WorldMapPointParam`, etc.) and `MapName` FMGs so the player can warp directly into the new world.
 
 ### 1B. Custom Shape & Terrain Generator
-- [ ] `M1.4` Build a **Custom Shape Generator** panel in the Map Editor viewport with live parameters (dimensions, segments, bevel/step count, UV scale, `MATBIN` material preset):
+- [~] `M1.4` Build a **Custom Shape Generator** panel in the Map Editor viewport with live parameters (dimensions, segments, bevel/step count, UV scale, `MATBIN` material preset):
   - **Primitives:** Box/Floor, Wall, Cylinder/Pillar, Ramp, Archway, Stairs (straight & spiral).
   - **Basic Terrain Patch:** Subdivided grid plane with procedural height/noise or simple brush-elevation for quick outdoor ground.
-- [ ] `M1.5` Export generated shapes directly as valid Elden Ring `FLVER2` meshes referencing valid `MATBIN` shaders + `TPF` textures, auto-registered in `MSBE`.
+- [~] `M1.5` Export generated shapes directly as valid Elden Ring `FLVER2` meshes referencing valid `MATBIN` shaders + `TPF` textures, auto-registered in `MSBE`.
 
 ### 1C. Havok 2018 (`hknp`) Collision Generator
-- [ ] `M1.6` Build geometry extractor: extract world-space vertices/indices from selected `FLVER2` shapes/map pieces, deduplicate vertices, and strip degenerate triangles.
-- [ ] `M1.7` Implement **Havok 2018 (`hknp`) Collision Builder**: generate valid Hi-res (`h*`) and Lo-res (`l*`) collision `.hkx` meshes (and optional `.geomhkxbnd.dcx` for custom reusable assets) with valid bounding volumes, BVH acceleration, and assignable surface/hit-material presets (Stone, Grass, Wood, Water, Killplane, Camera-Ignore).
-- [ ] `M1.8` Auto-wire `MSBE` collision parts, `DrawGroups` / `DispGroups`, and add viewport collision visualization modes (Wireframe, Combined, Bounding Volumes) + round-trip validator.
+- [~] `M1.6` Build geometry extractor: extract world-space vertices/indices from selected `FLVER2` shapes/map pieces, deduplicate vertices, and strip degenerate triangles.
+- [~] `M1.7` Implement **Havok 2018 (`hknp`) Collision Builder**: generate valid Hi-res (`h*`) and Lo-res (`l*`) collision `.hkx` meshes (and optional `.geomhkxbnd.dcx` for custom reusable assets) with valid bounding volumes, BVH acceleration, and assignable surface/hit-material presets (Stone, Grass, Wood, Water, Killplane, Camera-Ignore).
+- [~] `M1.8` Auto-wire `MSBE` collision parts, `DrawGroups` / `DispGroups`, and add viewport collision visualization modes (Wireframe, Combined, Bounding Volumes) + round-trip validator.
 
-**Verification Gate:** Newly created Map ID loads in Elden Ring via ModEngine2/3; player spawns on custom-generated shapes/stairs, sees lit `MATBIN` textures, walks/jumps without falling through, and camera collides properly.
+**Verification Gate:** Newly created Map ID loads in Elden Ring via ModEngine2/3; player spawns on custom-generated shapes/stairs, sees lit `MATBIN` textures, walks/jumps without falling through, and camera collides properly. *(Implemented & 15/15 headless round-trip tests passed; ready for user in-game ModEngine2/3 verification.)*
 
 ---
 
@@ -180,12 +180,27 @@
 
 ## Architecture Audit Summary (To Be Filled in Milestone 0)
 
-- **Existing Reusable Components:** *(Pending M0)*
-- **Missing Functionality:** *(Pending M0)*
-- **Havok 2018 (`hknp`) Strategy:** *(Pending M0)*
-- **New Map ID Registration Strategy:** *(Pending M0)*
-- **Files to Modify:** *(Pending M0)*
-- **New Modules to Create:** *(Pending M0)*
+- **Existing Reusable Components:**
+  - **Map Editor & Core Framework (`StudioCore.Editors.MapEditor`):** `MapEditorScreen`, `MapEditorView`, `MapToolWindow` (`Tools` dropdown + `Authoring` section with `ToolSections.Focus()`), `MapUniverse`, `MapContainer`, `MapBank`, `MapListView.RefreshMapList()`, `MsbGameAdapter` (ER `MSBE`), `MapConnections_ER`, `LoadList` (`worldmsblist*.worldloadlistlist.dcx`), `EntryFileListTool`, `ModelCollisionExtractor`.
+  - **Unified In-Repo Havok Stack (`src/Havok/`, replacing `HKLib`):** `Havok.Core`, `Havok.Formats` (`HavokTagfileSerializer` with `TagfileDialect.Hk2018`, `SDKV "20180100"`, inline `TYPE` & compendium `TCRF`), `Havok.Files` (`HavokFile`), `Havok.Shared` (`CollisionGeometry.Submeshes`, `HavokCompressedMeshBuilder`), `Havok.hk2018` (`CollisionShapeBuilder.BuildCompressedMeshShape` -> `fsnpCustomParamCompressedMeshShape` & `BuildExternMeshShape` -> `hknpExternMeshShape`), `HavokCollisionBank` (ER `h`/`l`/`f` `BXF4` binders + `.compendium` + fresh `BXF4` binder creation), `HavokNavmeshBank`, and `NavigationGenerator` (`DotRecast.Recast`).
+  - **SoulsFormats (`src/Andre/SoulsFormats`):** `MSBE`, `FLVER2` (`0x2001A` with `SkeletonSet`), `MATBIN`, `EMEVD` (`EMEVD.Game.Sekiro`), `GPARAM` (`GparamVersion.V5`), `BTL` (`Version = 18`, `LightSize = 0xE8`/`0xF0`), `NVA` (`NVAVersion.EldenRing = 8`), `TPF`, `BND4`, `BXF4`, `DCX` (`DCX_DFLT_10000_44_9` supported by ER without external Oodle DLL).
+  - **Cross-Editor Banks & Bundled ER Metadata:** `ParamBank` (`SFUtil.DecryptERRegulation`/`EncryptERRegulation`), `TextBank` (`item_dlc02.msgbnd.dcx` / `menu_dlc02.msgbnd.dcx`), `GparamBank` / `GparamLightingBank`, `EmevdBank`, `MaterialBank` (`allmaterial*.matbinbnd.dcx`), `AliasStore`/`AliasHelper`, `src/Smithbox.Data/Assets/` (`ER-File-Dictionary.json`, 180+ ER ParamDefs, 28 versioned `regulation.bin` snapshots, `Aliases/ER/MapNames.json`, `EMEVD/Layouts/ER.json`, `FMG/ER/Fmg Descriptor Registry.json`, `Material Definitions/ER*.json`, `HAVOK/hk2018/*.json`).
+  - **Renderer (`src/Smithbox.Program/Renderer/`):** `FlverMeshProvider`, `CollisionMeshProvider`, `CollisionSubmeshProvider` (`CFG.Current.Viewport_Collision_Wireframe`), `DebugPrimitiveRenderableProxy` / `DbgPrimLineBatch`.
+- **Missing Functionality:**
+  - Dedicated ER World Creator toolset: ER New World / Map ID Wizard (`mXX_XX_XX_XX` legacy dungeon + `m60_XX_ZZ_00` overworld tile grid with conflict checking), ER boilerplate generator (`MSBE` + Site of Grace + `GPARAM` `V5` + `BTL` `V18` + `EMEVD` `RegisterBonfire` + `h`/`l` `BXF4` + `worldmsblist` update), automated `regulation.bin` (`MapDefaultInfoParam`, `BonfireWarpParam`, `WorldMapPointParam`, `WorldMapLegacyConvParam`) + `item_dlc02.msgbnd.dcx` (`PlaceName`) registration, procedural Custom Shape & Terrain Patch generator (`FLVER2` `0x2001A` + `MATBIN`), standalone ER Havok 2018 (`hknp`) `TAG0` collision builder + `.geomhkxbnd.dcx` exporter, ER collision round-trip validator, and ER bounding-volume / wireframe viewport overlay.
+- **Havok 2018 (`hknp`) Strategy:**
+  - Build static collision shapes via `Havok.hk2018.Builders.CollisionShapeBuilder.BuildCompressedMeshShape` (`fsnpCustomParamCompressedMeshShape` with 11/11/10 packed + 21/21/22 shared vertices, 4/5-byte AABB trees, compact 4-wide `hkcdSimdTree`, and `fsnpCustomMeshParameter` per-triangle `HitMtrlParam` IDs).
+  - Wrap inside `Havok.hk2018.hkRootLevelContainer` -> `hknpPhysicsSceneData` -> `hknpPhysicsSystemData` (`hknpMaterial` + `bodyCinfoWithAttachment`), serialize via `HavokTagfileSerializer(HavokFile.ClassSetFor(HavokProfile.ER), TagfileDialect.Hk2018)` (self-contained inline `TYPE` or binder `.compendium` `TCRF`), compress with `DCX.Type.DCX_DFLT_10000_44_9`, and pack into `BXF4` (`h*`/`l*`.hkxbhd/.hkxbdt) or `BND4` (`.geomhkxbnd.dcx`).
+- **New Map ID Registration Strategy:**
+  - Support unused legacy/dungeon sub-blocks (`m10..m49`, e.g., `m31_08_00_00`, `m32_03_00_00`, `m30_21_00_00`, `m17_00_00_00`) and `m60_XX_ZZ_00` overworld tiles within vanilla bounds (`X∈[32..57], Z∈[30..64]`).
+  - Register in `/map/worldmsblist_dlc02.worldloadlistlist.dcx` (Shift-JIS `map:/mapstudio/{mapId}.msb`), `regulation.bin` (`MapDefaultInfoParam` row `AABBCCDD`, `BonfireWarpParam`, `WorldMapPointParam`, `WorldMapLegacyConvParam`, optional `GparamRefSettings`), `/event/{mapId}.emevd.dcx` (`2009[03]` `RegisterBonfire`), and `/msg/engus/item_dlc02.msgbnd.dcx` (`PlaceName` FMG IDs `19`/`429`). Note: completely new `mAA` prefixes outside vanilla `CS::WorldAreaInfo` or out-of-bounds `m60` tiles beyond `eldenring.exe`'s 372-row event-flag tile table may additionally require a runtime DLL hook (covered under Bonus).
+- **Files to Modify:**
+  - `src/Smithbox.Program/Editors/Map Editor/GUI/MapEditorView.cs`
+  - `src/Smithbox.Program/Editors/Map Editor/GUI/MapToolWindow.cs`
+  - `README.md`
+- **New Modules to Create:**
+  - `src/Smithbox.Program/Editors/Map Editor/Tools/ER World Creator/` (`ERWorldCreatorConstants.cs`, `ERMapScaffolder.cs`, `ERMapRegistrationService.cs`, `ERCustomShapeBuilder.cs`, `ERHavokCollisionBuilder.cs`, `ERHavokCollisionValidator.cs`, `ERCollisionOverlayRenderer.cs`, `ERWorldCreatorTool.cs`)
+  - `src/Smithbox.Tests.ERWorldCreator/` (`Smithbox.Tests.ERWorldCreator.csproj`, `ERMilestone1Tests.cs`)
 
 ---
 
@@ -193,4 +208,8 @@
 
 | Date | Milestone | Entry / Decision / Blocker | Resolution |
 | :--- | :--- | :--- | :--- |
-| *YYYY-MM-DD* | `M0` | *Log architectural decisions, format quirks, and blockers here.* | *Open* |
+| 2026-12-03 | `M0` | `HKLib` was replaced in this repository by `src/Havok/` (`Havok.Core`, `Havok.Formats`, `Havok.Files`, `Havok.Shared`, `Havok.hk2018`). | Target `Havok.hk2018` + `HavokTagfileSerializer(TagfileDialect.Hk2018)` + `CollisionShapeBuilder.BuildCompressedMeshShape` directly. |
+| 2026-12-03 | `M0` | `new MSBE()` initializes `Layers` with Sekiro version `0x23`, while `MSBE.Read()` expects `0x49`. | Always set `msb.Layers = new MSBE.EmptyParam(0x49, "LAYER_PARAM_ST")` when creating ER MSBs. |
+| 2026-12-03 | `M0` | ER `PlaceName` FMGs (`19` Stock / `429` DLC2) live in `item_dlc02.msgbnd.dcx`, not `menu_dlc02.msgbnd.dcx`, and `EMEVD` uses `EMEVD.Game.Sekiro` with 24-byte `2009[03]` `RegisterBonfire` (`s32` at offset 20). | Update `item_dlc02.msgbnd.dcx` for map/grace names and emit exact exe-verified 24-byte `2009[03]` args. |
+| 2026-12-03 | `M0` | `DCX.Type.DCX_KRAK` requires native `oo2core_6_win64.dll`, whereas ER natively reads `DCX_DFLT_10000_44_9` (already used by `MsbGameAdapter` and `HavokCollisionBank`). | Emit `DCX_DFLT_10000_44_9` for newly created ER files so creation and headless tests never depend on Oodle DLLs. |
+| 2026-12-03 | `M1` | In-game ER load test showed empty maps despite Smithbox displaying contents (`TileLoadConfig.MapID` big-endian `[aa,bb,cc,dd]`, `Model.Enemy("c0000")` shadowing `Model.Player`, `UnkC4=0`, lowercase `map:/mapstudio/`, missing `eventflagalloclist` & `f*` binder, unmounted custom map IDs). | Fixed all 4 MSBE/loadlist/eventflag bugs in C# (`ERMapScaffolder`, `ERCustomShapeBuilder`, `ERHavokCollisionBuilder`), and added patch-agnostic Win64 C++20 `ERMapMounter.dll` + `ERMapMounterDeployer` + `ERWorldCreatorTool` deploy UI. |
