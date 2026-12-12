@@ -163,19 +163,163 @@
 
 ---
 
-## Milestone 6 — Atmosphere, Lighting, & One-Click Playtest Polish
+## Milestone 6 — Cross-Game Porting Deep-Fix & Multi-Title Stabilization (DS1 / DS3 / Nightreign / Sekiro → ER)
 
-**Objective:** Give the custom world professional atmosphere and a fast iteration loop.
+**Objective:** Fix the remaining visual, structural, and behavioral bugs in the Milestone 5 cross-game porting pipeline and add **Dark Souls 1 (PTDE & Remastered)** support so ported characters, bosses, and map assets render, animate, sound, and fight identically to native Elden Ring entities.
 
-- [ ] `M6.1` **Quick Atmosphere & Skybox Presets (`GPARAM`):** One-click presets (Limgrave Noon, Caelid Scarlet Sky, Liurnia Fog, Leyndell Dusk, Nokron Underground, Pitch-Black Dungeon) with live sliders for fog distance, sun angle, and ambient color.
-- [ ] `M6.2` **Point/Spot Light Placer (`BTL`):** Drag-and-drop torches, braziers, and custom `BTL` lights with live viewport radius preview.
-- [ ] `M6.3` **World Validator & One-Click Playtest:** Pre-flight check (missing `EntityID`s, unbaked `MapPiece`s, broken `MATBIN` references, EMEVD syntax errors) + one-click launch into Elden Ring via ModEngine2/3 directly to the custom map's Site of Grace.
+- [ ] `M6.1` **FLVER0 / FLVER2 Skeleton, Bone Remap, & Bounding Box Hardening:**
+  - Add legacy **`FLVER0` / `FLVER2` (`0x2000C`) → ER `FLVER2` (`0x2001A`)** upgrading for Dark Souls 1 (PTDE/DSR) alongside DS3/Sekiro normalization, reconstructing modern vertex buffers, bone-weight indices, and `SkeletonSet` hierarchies so skinned meshes never collapse, invert, or twist.
+  - Recompute accurate per-mesh and per-header `BoundingBoxMin`/`BoundingBoxMax` after scale/axis normalization so ported bosses never frustum-cull prematurely when the camera tilts.
+- [ ] `M6.2` **Material (`MTD` → `MATBIN`) & Texture Channel Remapping:**
+  - Fix dark/matte/missing-specular renders by translating DS1/DS3/Sekiro `.mtd` parameters (`g_DiffuseTexture`, `g_BumpmapTexture`, `g_SpecularTexture`, `g_EmissiveTexture`, `g_DetailBumpmapTexture`) into Elden Ring `MATBIN` sampler slots (`Detail_Albedo`, `Detail_Normal`, `Metallic`, `Mask`) and copying required `MATBIN` + `TPF` entries into the mod directory.
+  - Convert legacy DXT1/DXT5 (DS1/DS3) normal and specular layouts to ER's expected BC7/BC5 linear/sRGB channel conventions.
+- [ ] `M6.3` **Havok Animation (`hkx` 2010/2014 → 2018) & Root Motion / Cloth Stabilization:**
+  - Upgrade **Havok 2010 (DS1)** and **Havok 2014 (DS3)** skeletons and compressed animation tracks (`hkaSplineCompressedAnimation` / `hkaInterleavedUncompressedAnimation`) into **Havok 2018 (`hkaSkeleton` / `hkaAnimationContainer`)** while preserving root motion deltas (`extractedMotion`) so attacks lunge the proper distance instead of sliding in place.
+  - Strip or safely neutralize unsupported `hkbBehaviorGraph` / Havok Cloth (`hclClothData`) nodes that cause instant CTDs on spawn.
+- [ ] `M6.4` **TAE Event Translation & Hitbox / Sound / VFX Bridge:**
+  - Map DS1 (PTDE/DSR), DS3, and Sekiro `TAE` event types (`InvokeAttackBehavior`, `JumpTable`, `InvokeBulletBehavior`, `PlaySound`, `SpawnOneShotFFX`) to Elden Ring TAE bank IDs (`21` / `19`) with configurable fallback FFX/SFX IDs so melee hitboxes deal damage and swing audio plays without silent or crashing events.
+- [ ] `M6.5` **Port Diagnostics & Diff Inspector:**
+  - Add a **Port Report & Auto-Repair** drawer inside the `Cross-Game Port (M5)` tab listing missing textures, unmapped bones, stripped TAE events, and unreferenced `MATBIN`s with one-click fallback patching.
 
-**Verification Gate:** Full custom world with custom terrain, `AEG` assets, ported DS3/Nightreign content, custom lighting, and scripted boss encounter passes pre-flight validation and launches directly into a playable session.
+**Verification Gate:** Ported DS1 boss (e.g., Artorias or Ornstein), DS3 boss (e.g., Dragonslayer Armour), and Nightreign/Sekiro enemy spawn in custom ER map with accurate lighting/materials, proper bounding-box culling, working melee hitboxes, root-motion lunges, and zero CTDs across full attack combos.
 
 ---
-## BONUS ** ONLY WHEN DONE **
-- **Make it able to create new map id meaning, the game can load custom map ids created by the player**
+
+## Milestone 7 — Interactive Terrain Sculpting, Heightmap Baking, & Splat Painting
+
+**Objective:** Replace static flat/noise patches with a real-time 3D viewport terrain brush system capable of sculpting hills, cliffs, trenches, and multi-material ground blends directly into Elden Ring `FLVER2` + `hknp` collision.
+
+- [ ] `M7.1` **Viewport Terrain Brush Engine:**
+  - Raycast mouse cursor onto terrain meshes in `VulkanViewport` with a live 3D falloff ring preview (adjustable **Radius**, **Strength**, **Falloff Curve**: Smooth, Linear, Plateau, Sharp).
+  - Implement sculpting modes: **Raise / Lower**, **Smooth / Relax**, **Flatten to Target Height**, **Ramp / Path Carve** (click point A → point B to grade a walkable slope between two elevations), and **Perlin/Ridged Noise Detail**.
+- [ ] `M7.2` **Vertex Color / Multi-Layer Splat Painting:**
+  - Paint vertex color channels (`R/G/B/A`) onto terrain meshes to blend up to 4 ground textures (e.g., Grass, Dirt Path, Rock Cliff, Wet Mud) using ER multi-layer terrain `MATBIN` presets (`Map_m60` / `Map_m10` blend shaders).
+- [ ] `M7.3` **Heightmap Import / Export & Chunked LOD Terrain:**
+  - Support importing 16-bit grayscale PNG/RAW heightmaps (e.g., from Gaea/WorldCreator) and subdividing large terrains into chunked `MapPiece` tiles (`128x128` or `256x256` grids) with automatic seam stitching.
+- [ ] `M7.4` **Live Collision & Navmesh Sync:**
+  - Auto-rebake the terrain's `hknp` `fsnpCustomParamCompressedMeshShape` and mark affected `NVA` navmesh cells dirty on brush stroke release so terrain edits are immediately walkable in-game.
+
+**Verification Gate:** User sculpts a hill, carves a switchback ramp path, paints a dirt trail across grass, and walks/rides Torrent up the sculpted slope in Elden Ring with matching footstep hit-materials and zero collision gaps.
+
+---
+
+## Milestone 8 — Procedural Worldbuilding: Spline Architecture, Foliage Scatter, & Modular Snapping
+
+**Objective:** Accelerate large-scale level creation with procedural tools that turn minutes of brushing or spline drawing into collision-ready roads, castle walls, forests, and dungeons.
+
+- [ ] `M8.1` **3D Spline Architect (Walls, Bridges, Roads, & Chains):**
+  - Place editable 3D Bézier / Catmull-Rom control points in `VulkanViewport` to auto-populate repeating `AEG` assets (castle ramparts, stone fences, arched bridges, pillars, lampposts) along the curve with automatic tangent rotation and spacing, or sweep a custom road/bridge `FLVER2` ribbon with baked `hknp` collision.
+- [ ] `M8.2` **Foliage & Prop Scatter Brush:**
+  - Paint collections of `AEG` trees, bushes, boulders, gravestones, and debris directly onto sculpted terrain/collision with Poisson-disk minimum spacing, **Slope Filter** (e.g., never place trees on cliffs steeper than 35°), **Altitude Filter**, random yaw/pitch/scale ranges, and surface-normal alignment toggle.
+- [ ] `M8.3` **Modular Snap-Socket & Array Kitbashing:**
+  - Add **Linear & Radial Array Cloning** (instant colonnades, spiral towers, arena pillar rings) and **Bounding-Box / Socket Snapping** so modular catacomb rooms, stairs, and fortress walls snap seamlessly edge-to-edge without gaps or z-fighting.
+- [ ] `M8.4` **Procedural Grass Layer & Erase Brush (`GrassTypeParam` + Terrain Mask):**
+  - Paint/erase swaying ground-cover grass density on sculpted terrain via ER terrain `MATBIN` grass channels and `GrassTypeParam` presets (Limgrave Tall Grass, Caelid Scrub, Altus Golden Wheat, Swamp Reeds) without spawning heavy per-clump `Part.Asset` rows.
+
+
+**Verification Gate:** User draws a curved fortress wall and stone bridge via splines, paints a sloped forest of 200+ collision-ready `AEG` trees and rocks onto sculpted terrain, and walks across the bridge and through the forest in-game with solid collision and clean framing.
+
+---
+
+## Milestone 9 — Environmental Gameplay: Water/Swamps, Patrols, Spirit Summons, & Audio/VFX Zones
+
+**Objective:** Bring custom worlds to life with interactive environmental hazards, enemy patrol routes, summonable Spirit Ash arenas, ambient particle effects, and custom soundscapes.
+
+- [ ] `M9.1` **Water, Lava, & Status Swamp Builder:**
+  - Generate animated water, poison swamp, scarlet rot lake, or lava planes (`FLVER2` + ER water/lava `MATBIN`) paired with water-surface `hknp` hit-material collision (splash SFX/VFX) and an auto-wired `MSBE` `Region` + EMEVD `SpEffectParam` trigger that applies Poison, Scarlet Rot, Lava burn, or movement slow while wading.
+- [ ] `M9.2` **Visual Patrol Waypoint & Encounter Zone Editor:**
+  - Draw 3D waypoint chains (`MSBE` `Region.PatrolRoute`) directly in the viewport and bind them to `Part.Enemy` rows, visualize aggro/leash radii, group enemies into coordinated `Event.Platoon` squads, and drop one-click **Spirit Ash Summon Zones** (`Region.RebirthMonument` + Monument `AEG` asset + EMEVD enable flag).
+- [ ] `M9.3` **Ambient VFX & Wwise Audio / Boss Music Placer:**
+  - Place searchable environmental particle emitters (`Region.SFX`: drifting fog banks, ash/embers, fireflies, waterfall mist, Grace guidance trails) and `Region.Sound` / BGM spheres with vanilla ER track search plus a `.wem` custom boss-music replacement helper.
+- [ ] `M9.4` **Visual EMEVD Event Flow Builder (No-Code Triggers & Boss Mechanics):**
+  - Extend M4's templates with a visual **Trigger → Condition → Action** block/node builder compiling directly to `.emevd.dcx`, with built-in presets for **Duo/Multi-Boss Encounters** (shared or split HP bars, Phase-2 spawns), **Wave Arenas**, **Working Elevators & Levers**, **Illusory Walls**, **Destructible Shortcuts**, and **Time-of-Day Boss Spawns**.
+
+
+**Verification Gate:** Player wades into a custom Scarlet Rot swamp (taking buildup and splash effects), avoids a patrolling enemy squad along a 3D waypoint path, summons a Spirit Ash inside a custom monument zone, and hears custom ambient SFX + boss music.
+
+---
+
+## Milestone 10 — Encounter Loot, Shops, & Custom Gear/Icon Designer
+
+**Objective:** Let creators build full RPG progression—treasure chests, enemy drops, merchants, and brand-new custom weapons/talismans/key items with proper icons and lore—without manually cross-referencing raw Param rows.
+
+- [ ] `M10.1` **Visual Treasure & Drop Builder (`ItemLotParam_map` / `ItemLotParam_enemy`):**
+  - Pick any `Asset` (chest, corpse, glowing pickup) or `Enemy` in the viewport and assign item drops via a searchable picker (Weapons, Armor, Talismans, Ashes of War, Spells, Key Items, Runes) that auto-generates `ItemLot` rows, conflict-free `EntityID`s, and `MSBE` `Event.Treasure` entries.
+- [ ] `M10.2` **Custom Merchant & Shop Inventory Editor (`ShopLineupParam`):**
+  - Convert any placed friendly NPC (`Part.Enemy` with friendly `TeamType`) into a working merchant with a visual item/price/stock table editor wired directly into `ShopLineupParam`.
+- [ ] `M10.3` **Custom Item, Weapon, & Icon Wizard:**
+  - Clone or author custom Key Items, Boss Remembrances, Talismans, or Weapons (`EquipParamGoods` / `EquipParamWeapon` / `EquipParamAccessory`), write Name/Summary/Lore directly into `item_dlc02.msgbnd.dcx` FMGs, and import a custom PNG/DDS inventory icon packed cleanly into ER's menu icon atlas (`01_common.sblytbnd.dcx`).
+
+**Verification Gate:** Player opens a custom chest for a newly authored Key Item displaying a custom inventory icon and lore text, defeats a boss for its custom Remembrance, and buys custom gear from a placed merchant in-game.
+
+---
+
+## Milestone 11 — Visual Dialogue & Questline State Machine Studio (`TalkESD` + `FMG`)
+
+**Objective:** Eliminate hand-coding raw ESD bytecode by providing a visual node-graph editor for NPC conversations, branching choices, item hand-ins, and multi-stage questlines.
+
+- [ ] `M11.1` **Node-Based Dialogue Graph Editor:**
+  - Build a docked ImGui node-canvas editor supporting **NPC Speech**, **Player Choice Branch**, **Event Flag Check / Set**, **Has Item / Give Item / Take Item**, **Open Shop**, and **Trigger Event** nodes with live graph validation (orphan/dead-end detection).
+- [ ] `M11.2` **`TalkESD` Bytecode Compiler & `TalkMsg` FMG Auto-Sync:**
+  - Compile the visual graph directly into valid Elden Ring `ESD` state machines packed into the map's `.talkesdbnd.dcx`, auto-allocating `TalkMsg` IDs in `menu_dlc02.msgbnd.dcx` and wiring the NPC's `TalkID` in `MSBE`.
+- [ ] `M11.3` **Multi-Stage Quest & NPC Relocation Wizard:**
+  - Generate synchronized EMEVD scripts that move an NPC between regions/maps, unlock co-op NPC Summon Signs, or trigger hostile NPC invasions as quest event flags progress.
+
+**Verification Gate:** Player speaks to a custom NPC with branching choices, accepts a fetch quest, hands over a custom Key Item to advance the quest flag, reloads the area, and finds the NPC relocated outside the boss fog wall as a summonable ally.
+
+---
+
+## Milestone 12 — In-Editor Boss Moveset, Hitbox, & Projectile Studio (`TAE` + `AtkParam` + `BulletParam`)
+
+**Objective:** Give creators a built-in combat tuning suite so ported or custom bosses can have their hitboxes, frame data, projectiles, and Phase-2 transitions edited and previewed directly inside Smithbox.
+
+- [ ] `M12.1` **In-Viewport Animation & `TAE` Timeline Scrubbing:**
+  - Preview any character's `anibnd.dcx` animations directly on the 3D model in Smithbox with a scrubbable `TAE` event timeline displaying live `DummyPoly` markers and color-coded `AtkParam_Npc` hitbox spheres/capsules.
+- [ ] `M12.2` **Frame-Data & Attack Parameter Editor:**
+  - Edit hitbox radius, start/end `DummyPoly` anchors, active frames, physical/elemental damage, poise/stamina damage, status buildup, hyperarmor, and cancel windows on the timeline, writing cleanly back to `TAE` and `AtkParam_Npc`.
+- [ ] `M12.3` **Custom Projectile (`BulletParam`) & Phase-2 Transition Wizard:**
+  - Visually author or clone magic projectiles, breath attacks, and AoE shockwaves (`BulletParam`) with live range/radius/homing viewport previews, and wire HP-threshold Phase-2 transitions (`SpEffectParam` buff/aura swap + attack-table unlock + EMEVD music switch).
+
+**Verification Gate:** User modifies a ported boss's melee hitbox alignment, adds a custom glowing shockwave `BulletParam` projectile to its slam animation, configures a 50% HP Phase-2 aura transition, and fights the tuned boss cleanly in-game.
+
+---
+
+## Milestone 13 — Custom World Map UI & Parchment Tile Baker
+
+**Objective:** Ensure custom worlds and overworld tiles look like official DLC on the in-game Map screen instead of showing a blank void or mismatched vanilla terrain.
+
+- [ ] `M13.1` **Orthographic Parchment Map Tile Baker:**
+  - Render custom terrain, water, and structures from a top-down orthographic `Veldrid` camera, apply a stylized Elden Ring parchment/contour-line post-process filter, and slice/export valid map texture tiles (`M00`/`M01` `.tpf.dcx`) into the mod's `menu/` directory.
+- [ ] `M13.2` **Interactive World Map Pin & Fast-Travel Coordinate Editor:**
+  - Display the baked map inside Smithbox and allow clicking directly on it to place `WorldMapPointParam` pins (Sites of Grace, Boss Icons, Landmark Labels, Dungeon Markers) with automatic 3D world-space ↔ 2D map-pixel coordinate projection and optional Map Fragment unlock flags.
+
+**Verification Gate:** Opening the Map menu (`M` / Touchpad) in Elden Ring displays the baked parchment map of the custom world with accurately aligned Site of Grace fast-travel icons, landmark labels, and player position arrow.
+
+---
+
+## Milestone 14 — Atmosphere, Lighting (`GPARAM`/`BTL`), Live Playtest, & Mod Release Packager
+
+**Objective:** Deliver professional visual atmosphere, a zero-friction playtest loop, and one-click export of a clean, shareable ModEngine2/3 mod package.
+
+- [ ] `M14.1` **Quick Atmosphere & Skybox Presets (`GPARAM`):**
+  - One-click presets (**Limgrave Noon**, **Caelid Scarlet Sky**, **Liurnia Mist**, **Leyndell Golden Dusk**, **Nokron Eternal Night**, **Pitch-Black Catacomb**) with live sliders for fog density/distance, directional sun angle/color, ambient GI, and skybox cubemap.
+- [ ] `M14.2` **Point/Spot Light Placer (`BTL`):**
+  - Drag-and-drop torches, braziers, and custom `BTL` point/spot lights with live viewport radius/falloff wireframes, shadow-caster toggles, and flicker presets.
+- [ ] `M14.3` **Pre-Flight World Validator & One-Click ModEngine2/3 Playtest:**
+  - Run automated integrity checks (missing `EntityID`s, unbaked `MapPiece`s, broken `MATBIN`/`TPF` references, disconnected navmesh islands, EMEVD/ESD compile errors) with clickable "Auto-Fix" buttons, then launch Elden Ring via ModEngine2/3 directly to the custom map's Site of Grace.
+- [ ] `M14.4` **One-Click Mod Release Packager:**
+  - Export a clean, standalone distribution folder (or `.zip`) containing *only* created/modified files (`map/`, `asset/`, `chr/`, `event/`, `script/`, `msg/`, `menu/`, `regulation.bin`, `ERMapMounter.dll`) plus a pre-configured `config_eldenring.toml` and dependency manifest ready for sharing or publishing.
+
+**Verification Gate:** Full custom world—sculpted terrain, spline architecture, scattered foliage, ported DS1/DS3/Nightreign bosses with tuned hitboxes, swamp hazards, custom NPC questline, baked parchment World Map, and custom lighting—passes pre-flight validation, exports cleanly, and launches directly into a playable session.
+
+---
+
+## Bonus — Custom Arbitrary Map ID Runtime Loader (`ERMapMounter.dll`)
+
+- [ ] `B.1` **Custom Map ID Hook (`mAA_BB_CC_DD` & Out-of-Bounds `m60` Tiles):**
+  - Extend `ERMapMounter.dll` to dynamically register brand-new area IDs (`mAA` beyond vanilla `CS::WorldAreaInfo`) and extend `eldenring.exe`'s 372-row `m60` overworld event-flag tile table at runtime so players can create unlimited standalone worlds without overwriting or borrowing unused vanilla sub-blocks.
+
+
 ## Decision & Blocker Log
 
 ## Architecture Audit Summary (To Be Filled in Milestone 0)
