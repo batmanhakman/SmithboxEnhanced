@@ -31,10 +31,8 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
     private readonly List<MsbEntity> Clonables = new();
     private readonly List<ObjectContainer> CloneMaps = new();
     private readonly List<MsbEntity> Clones = new();
-
-    // Clone for each index of Clonables; sources that were skipped have no entry,
-    // so Clones and Clonables indices do not line up
-    private readonly Dictionary<int, MsbEntity> CloneBySource = new();
+    private readonly List<MsbEntity> AllSources = new();
+    private readonly List<MsbEntity> PrimaryClones = new();
 
     private readonly Entity TargetBTL;
     private readonly MapContainer TargetMap;
@@ -54,6 +52,8 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
     private readonly RandomiseRotationDirection RandomRotationDir;
     private readonly float RandomRotationRange;
     private readonly bool PlaceAtListEnd;
+    private readonly bool BringReferencedCollisions;
+    private readonly bool PortMapPieceModels;
 
     /// <summary>
     /// The clones made by the first execute
@@ -64,7 +64,7 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
     /// Each clone made by the first execute, with the object it was cloned from
     /// </summary>
     public IEnumerable<(MsbEntity Source, MsbEntity Clone)> CreatedPairs =>
-        CloneBySource.Select(e => (Clonables[e.Key], e.Value));
+        AllSources.Zip(Clones, (s, c) => (s, c));
 
     public EntDuplicateAction(MapEditorView view, 
         List<MsbEntity> objects, 
@@ -80,7 +80,9 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
         bool randomiseRotation = false,
         RandomiseRotationDirection randomRotationDir = RandomiseRotationDirection.X,
         float randomRotationRange = 360,
-        bool placeAtListEnd = false)
+        bool placeAtListEnd = false,
+        bool bringReferencedCollisions = true,
+        bool portMapPieceModels = false)
     {
         PlaceAtListEnd = placeAtListEnd;
         View = view;
@@ -101,176 +103,304 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
         RandomiseRotation = randomiseRotation;
         RandomRotationDir = randomRotationDir;
         RandomRotationRange = randomRotationRange;
+        BringReferencedCollisions = bringReferencedCollisions;
+        PortMapPieceModels = portMapPieceModels;
     }
 
     public override ActionEvent Execute(bool isRedo = false)
     {
-        var clonesCached = Clones.Count() > 0;
+        if (Clones.Count > 0)
+        {
+            for (var i = 0; i < Clones.Count; i++)
+            {
+                var map = CloneMaps[i] as MapContainer;
+                if (map == null)
+                    continue;
+
+                var clone = Clones[i];
+                var source = AllSources[i];
+
+                clone.ContainingMap = map;
+                map.Objects.Insert(GetInsertIndex(map, source, PlaceAtListEnd), clone);
+
+                AttachToParent(map, source, clone);
+
+                clone.AssignDrawable();
+                clone.UpdateRenderModel();
+
+                if (clone.RenderSceneMesh != null)
+                {
+                    clone.RenderSceneMesh.RenderSelectionOutline = true;
+                    clone.RenderSceneMesh.SetSelectable(clone);
+                    clone.RenderSceneMesh.AutoRegister = true;
+                    clone.RenderSceneMesh.Register();
+                }
+
+                MapContainer.MarkEntityDirty(map, clone);
+            }
+
+            AtlasEdit?.Redo();
+
+            foreach (var touchedMap in CloneMaps.OfType<MapContainer>().Distinct())
+            {
+                Entity.BuildReferenceMaps(touchedMap.Objects);
+            }
+
+            SelectClones();
+
+            if (CreateMapGroupEntry)
+            {
+                var curSelection = View.ViewportSelection.GetEntitySelection();
+                CreatedMapGroupGUID = View.SelectionGroupsTool.CreateMapGroupEntry(curSelection);
+            }
+
+            PostExecutionAction?.Invoke(false);
+
+            return ActionEvent.ObjectAddedRemoved;
+        }
+
+        var workItems = new List<(MsbEntity Source, bool IsAutoCollision)>(Clonables.Count);
+        foreach (var src in Clonables)
+        {
+            workItems.Add((src, false));
+        }
+
+        if (DuplicateToMap && TargetMap != null && BringReferencedCollisions)
+        {
+            var resolvedTarget = View.Selection.GetMapContainerFromMapID(TargetMap.Name);
+            if (resolvedTarget != null)
+            {
+                var selectedSet = new HashSet<MsbEntity>(Clonables);
+                foreach (var group in Clonables
+                    .Select(e => (Entity: e, SourceMap: e.MapID != null ? View.Selection.GetMapContainerFromMapID(e.MapID) : null))
+                    .Where(x => x.SourceMap != null && x.SourceMap != resolvedTarget)
+                    .GroupBy(x => x.SourceMap))
+                {
+                    foreach (var col in DuplicateToMapCollisionHelper.CollectReferencedCollisions(
+                        group.Key, group.Select(x => x.Entity), selectedSet))
+                    {
+                        selectedSet.Add(col);
+                        workItems.Add((col, true));
+                    }
+                }
+            }
+        }
 
         var objectnames = new Dictionary<string, HashSet<string>>();
-        var mapPartEntities = new Dictionary<MapContainer, HashSet<MsbEntity>>();
+        var usedCollisionModelIds = new Dictionary<string, HashSet<string>>();
+        var portedCollisionModels = new Dictionary<(string SourceAssetMap, string SourceModelId), string>();
+        var reservedMapPieceStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var portedMapPieces = new Dictionary<(string SourceAssetMap, string SourceModelName), string>();
+        var collisionNameMap = new Dictionary<(string SourceMapId, string SourceName), string>();
+        var naming = CollisionEditorNaming.For(View.Project.Descriptor.ProjectType.ToString());
 
-        for (var i = 0; i < Clonables.Count(); i++)
+        foreach (var (source, isAutoCollision) in workItems)
         {
-            if (Clonables[i].MapID == null)
+            if (source.MapID == null)
             {
                 Smithbox.LogError(this,
-                    LOC.Get("MAP_Actions_Duplicate_Failed", Clonables[i].Name));
+                    LOC.Get("MAP_Actions_Duplicate_Failed", source.Name));
                 continue;
             }
 
-            MapContainer map;
-            if (TargetMap != null)
+            MapContainer map = TargetMap != null
+                ? View.Selection.GetMapContainerFromMapID(TargetMap.Name)
+                : View.Selection.GetMapContainerFromMapID(source.MapID);
+
+            if (map == null)
+                continue;
+
+            // Get list of names that exist so our duplicate names don't trample over them.
+            // Keyed by the map the clones go into, as that is where the names must be unique.
+            if (!objectnames.TryGetValue(map.Name, out var names))
             {
-                map = View.Selection.GetMapContainerFromMapID(TargetMap.Name);
+                names = new HashSet<string>();
+                foreach (Entity n in map.Objects)
+                {
+                    if (!string.IsNullOrEmpty(n.Name))
+                        names.Add(n.Name);
+                }
+
+                objectnames[map.Name] = names;
+            }
+
+            var sourceMap = View.Selection.GetMapContainerFromMapID(source.MapID);
+            var isCrossMap = DuplicateToMap && TargetMap != null && sourceMap != null && sourceMap != map;
+
+            var newobj = (MsbEntity)source.Clone();
+            // Set target map before parenting, naming, or loading drawables so MapID and asset paths match the target map
+            newobj.ContainingMap = map;
+
+            if (isCrossMap && EntityHelper.IsPartCollision(newobj))
+            {
+                if (!usedCollisionModelIds.TryGetValue(map.Name, out var usedIds))
+                {
+                    usedIds = DuplicateToMapCollisionHelper.GetUsedCollisionModelIds(View, map);
+                    usedCollisionModelIds[map.Name] = usedIds;
+                }
+
+                var sourceModelName = source.GetPartModelName();
+                var targetModelName = DuplicateToMapCollisionHelper.PortCollisionModel(
+                    View, sourceMap, map, source, newobj, usedIds, portedCollisionModels);
+
+                if (!string.IsNullOrEmpty(targetModelName) &&
+                    !string.Equals(targetModelName, sourceModelName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var newColName = naming.PartName(targetModelName, names, out var colInstance);
+                    names.Add(newColName);
+                    newobj.Name = newColName;
+                    DuplicateToMapCollisionHelper.SetIntProperty(newobj.WrappedObject, "InstanceID", colInstance);
+                }
+                else if (!string.IsNullOrEmpty(source.Name) && !names.Contains(source.Name))
+                {
+                    newobj.Name = source.Name;
+                    names.Add(newobj.Name);
+                }
+                else
+                {
+                    GenerateUniqueName(source, newobj, names);
+                }
+
+                if (!string.IsNullOrEmpty(source.Name))
+                {
+                    collisionNameMap[(sourceMap.Name, source.Name)] = newobj.Name;
+                }
+
+                if (isAutoCollision)
+                {
+                    DuplicateToMapCollisionHelper.ClearAutoBroughtCollisionIds(naming, newobj);
+                }
+            }
+            else if (isCrossMap && PortMapPieceModels && EntityHelper.IsPartMapPiece(newobj))
+            {
+                var sourceModelName = source.GetPartModelName();
+                var targetModelName = DuplicateToMapCollisionHelper.PortMapPieceModel(
+                    View.Project, sourceMap, map, source, newobj, reservedMapPieceStems, portedMapPieces);
+
+                if (!string.IsNullOrEmpty(targetModelName) &&
+                    !string.IsNullOrEmpty(sourceModelName) &&
+                    !string.Equals(targetModelName, sourceModelName, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(source.Name) &&
+                    source.Name.StartsWith(sourceModelName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var baseName = targetModelName + source.Name.Substring(sourceModelName.Length);
+                    newobj.Name = MsbNaming.MakeUnique(baseName, names, alwaysNew: false);
+                }
+                else
+                {
+                    GenerateUniqueName(source, newobj, names);
+                }
             }
             else
             {
-                map = View.Selection.GetMapContainerFromMapID(Clonables[i].MapID);
+                GenerateUniqueName(source, newobj, names);
             }
 
-            if (map != null)
+            map.Objects.Insert(GetInsertIndex(map, source, PlaceAtListEnd), newobj);
+
+            AttachToParent(map, source, newobj);
+
+            newobj.AssignDrawable();
+            newobj.UpdateRenderModel();
+
+            if (newobj.RenderSceneMesh != null)
             {
-                // Get list of names that exist so our duplicate names don't trample over them.
-                // Keyed by the map the clones go into, as that is where the names must be unique.
-                if (!objectnames.ContainsKey(map.Name))
-                {
-                    var nameset = new HashSet<string>();
-                    foreach (Entity n in map.Objects)
-                    {
-                        nameset.Add(n.Name);
-                    }
+                newobj.RenderSceneMesh.RenderSelectionOutline = true;
+                newobj.RenderSceneMesh.SetSelectable(newobj);
+            }
 
-                    objectnames.Add(map.Name, nameset);
+            // Marked on redo as well, as the clones are re-added to the map
+            MapContainer.MarkEntityDirty(map, newobj);
+
+            Clones.Add(newobj);
+            CloneMaps.Add(map);
+            AllSources.Add(source);
+
+            if (!isAutoCollision)
+            {
+                PrimaryClones.Add(newobj);
+
+                if (IncrementEntityID)
+                {
+                    MapEditorActionHelper.SetUniqueEntityID(View, newobj, map);
                 }
 
-                MsbEntity newobj;
-                if (clonesCached)
+                if (IncrementInstanceID)
                 {
-                    // Only redo the clones that were made on the first execute
-                    if (!CloneBySource.TryGetValue(i, out newobj))
-                        continue;
-                }
-                else
-                {
-                    newobj = (MsbEntity)Clonables[i].Clone();
+                    MapEditorActionHelper.SetUniqueInstanceID(View, newobj, map);
                 }
 
-                GenerateUniqueName(Clonables[i], newobj, objectnames[map.Name]);
-
-                map.Objects.Insert(GetInsertIndex(map, Clonables[i], PlaceAtListEnd), newobj);
-
-                if (TargetBTL != null && newobj.WrappedObject is BTL.Light)
+                if (IncrementPartNames)
                 {
-                    TargetBTL.AddChild(newobj);
-                }
-                else if (DuplicateToMap && TargetMap != null)
-                {
-                    // Duping to a targeted map, update parent. The container resolved by ID is used, as
-                    // the one passed in may be from an earlier load of the map. MSB entries go under the root,
-                    // as at load; under the map offset node they would be drawn shifted by the map's offset.
-                    MapPlacement.GetDefaultParent(map, newobj).AddChild(newobj);
-                }
-                else if (Clonables[i].Parent != null)
-                {
-                    var idx = Clonables[i].Parent.ChildIndex(Clonables[i]);
-                    Clonables[i].Parent.AddChild(newobj, idx + 1);
+                    MapEditorActionHelper.SetSelfPartNames(View, newobj, map);
                 }
 
-                if (newobj is MsbEntity msbEnt)
+                if (ClearEntityID)
                 {
-                    msbEnt.AssignDrawable();
-                }
-                newobj.UpdateRenderModel();
-
-                if (newobj.RenderSceneMesh != null)
-                {
-                    newobj.RenderSceneMesh.RenderSelectionOutline = true;
-                    newobj.RenderSceneMesh.SetSelectable(newobj);
+                    MapEditorActionHelper.ClearEntityID(View, newobj, map);
                 }
 
-                // Marked on redo as well, as the clones are re-added to the map
-                MapContainer.MarkEntityDirty(map, newobj);
-
-                if (!clonesCached)
+                if (ClearEntityGroupID)
                 {
-                    Clones.Add(newobj);
-                    CloneMaps.Add(map);
-                    CloneBySource[i] = newobj;
-                }
-                else
-                {
-                    if (newobj.RenderSceneMesh != null)
-                    {
-                        newobj.RenderSceneMesh.AutoRegister = true;
-                        newobj.RenderSceneMesh.Register();
-                    }
+                    MapEditorActionHelper.ClearEntityGroupID(View, newobj, map);
                 }
 
-                // Only on the first execute: a redone clone keeps the IDs and rotation it was given, so redo
-                // brings back the same object that was undone
-                if (!clonesCached)
+                if (RandomiseRotation)
                 {
-                    if (IncrementEntityID)
-                    {
-                        MapEditorActionHelper.SetUniqueEntityID(View, newobj, map);
-                    }
-
-                    if (IncrementInstanceID)
-                    {
-                        MapEditorActionHelper.SetUniqueInstanceID(View, newobj, map);
-                    }
-
-                    if (IncrementPartNames)
-                    {
-                        MapEditorActionHelper.SetSelfPartNames(View, newobj, map);
-                    }
-
-                    if (ClearEntityID)
-                    {
-                        MapEditorActionHelper.ClearEntityID(View, newobj, map);
-                    }
-
-                    if (ClearEntityGroupID)
-                    {
-                        MapEditorActionHelper.ClearEntityGroupID(View, newobj, map);
-                    }
-
-                    if (RandomiseRotation)
-                    {
-                        MapEditorActionHelper.RandomiseRotation(View, newobj, map, RandomRotationDir, RandomRotationRange);
-                    }
+                    MapEditorActionHelper.RandomiseRotation(View, newobj, map, RandomRotationDir, RandomRotationRange);
                 }
             }
         }
 
-        if (AtlasEdit == null)
+        DuplicateToMapCollisionHelper.RewriteCollisionReferences(CreatedPairs, collisionNameMap);
+
+        AtlasEdit = LightAtlasEdit.ForNewParts(Clones, CloneMaps);
+
+        foreach (var touchedMap in CloneMaps.OfType<MapContainer>().Distinct())
         {
-            AtlasEdit = LightAtlasEdit.ForNewParts(Clones, CloneMaps);
-        }
-        else
-        {
-            AtlasEdit.Redo();
+            Entity.BuildReferenceMaps(touchedMap.Objects);
         }
 
-        View.ViewportSelection.ClearSelection();
-        foreach (MsbEntity c in Clones)
-        {
-            View.ViewportSelection.AddSelection(c);
-        }
+        SelectClones();
 
-        if(CreateMapGroupEntry)
+        if (CreateMapGroupEntry)
         {
             var curSelection = View.ViewportSelection.GetEntitySelection();
             CreatedMapGroupGUID = View.SelectionGroupsTool.CreateMapGroupEntry(curSelection);
         }
 
-        if (PostExecutionAction != null)
-        {
-            PostExecutionAction.Invoke(false);
-        }
+        PostExecutionAction?.Invoke(false);
 
         return ActionEvent.ObjectAddedRemoved;
+    }
+
+    private void AttachToParent(MapContainer map, MsbEntity source, MsbEntity clone)
+    {
+        if (TargetBTL != null && clone.WrappedObject is BTL.Light)
+        {
+            TargetBTL.AddChild(clone);
+        }
+        else if (DuplicateToMap && TargetMap != null)
+        {
+            // Duping to a targeted map, update parent. The container resolved by ID is used, as
+            // the one passed in may be from an earlier load of the map. MSB entries go under the root,
+            // as at load; under the map offset node they would be drawn shifted by the map's offset.
+            MapPlacement.GetDefaultParent(map, clone).AddChild(clone);
+        }
+        else if (source.Parent != null)
+        {
+            var idx = source.Parent.ChildIndex(source);
+            source.Parent.AddChild(clone, idx + 1);
+        }
+    }
+
+    private void SelectClones()
+    {
+        View.ViewportSelection.ClearSelection();
+        foreach (MsbEntity c in PrimaryClones)
+        {
+            View.ViewportSelection.AddSelection(c);
+        }
     }
 
     public void SetPostExecutionAction(Action<bool> action)
@@ -304,6 +434,11 @@ public class EntDuplicateAction : ViewportAction, IMapHistoryItem
             Clones[i].ClearGrass();
             Clones[i].ClearEdgePoints();
             Clones[i].ClearWalls();
+        }
+
+        foreach (var touchedMap in CloneMaps.OfType<MapContainer>().Distinct())
+        {
+            Entity.BuildReferenceMaps(touchedMap.Objects);
         }
 
         // The clones no longer exist, so hand the selection (and its outline) back to the originals

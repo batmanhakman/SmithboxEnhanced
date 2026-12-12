@@ -194,7 +194,8 @@ public class DuplicateToMapAction
                 clearEntityGroupID: CFG.Current.Toolbar_Duplicate_Clear_Entity_Group_IDs,
                 randomiseRotation: CFG.Current.Toolbar_Duplicate_Randomise_Rotation,
                 randomRotationDir: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Dir,
-                randomRotationRange: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Range);
+                randomRotationRange: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Range,
+                portMapPieceModels: true);
 
         ViewportAction duplicate = action;
 
@@ -208,7 +209,9 @@ public class DuplicateToMapAction
             {
                 action,
                 new DeferredAction(() => MapPlacement.BuildKeepWorldAction(
-                    action.CreatedPairs.Select(p => ((Entity)p.Clone, sourceFrames[p.Source]))))
+                    action.CreatedPairs.Select(p => (
+                        (Entity)p.Clone,
+                        sourceFrames.TryGetValue(p.Source, out var frame) ? frame : MapPlacement.GetParentWorld(p.Source)))))
             });
         }
 
@@ -372,7 +375,8 @@ public class DuplicateToMapAction
                 clearEntityGroupID: CFG.Current.Toolbar_Duplicate_Clear_Entity_Group_IDs,
                 randomiseRotation: CFG.Current.Toolbar_Duplicate_Randomise_Rotation,
                 randomRotationDir: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Dir,
-                randomRotationRange: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Range);
+                randomRotationRange: CFG.Current.Toolbar_Duplicate_Randomise_Rotation_Range,
+                portMapPieceModels: true);
 
         var actions = new List<ViewportAction> { action };
 
@@ -391,8 +395,9 @@ public class DuplicateToMapAction
 
             actions.Add(new DeferredAction(() => MapPlacement.BuildKeepWorldAction(
                 action.CreatedPairs
-                    .Where(p => frames.ContainsKey(p.Source))
-                    .Select(p => ((Entity)p.Clone, frames[p.Source])))));
+                    .Select(p => (Clone: (Entity)p.Clone, HasFrame: frames.TryGetValue(p.Source, out var frame), Frame: frame, Source: p.Source))
+                    .Where(x => x.HasFrame || x.Source.Parent != null)
+                    .Select(x => (x.Clone, x.HasFrame ? x.Frame : MapPlacement.GetParentWorld(x.Source))))));
         }
 
         return new ViewportCompoundAction(actions);

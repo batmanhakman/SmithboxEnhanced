@@ -99,14 +99,32 @@ public class ERMilestone1Tests
         Assert.Equal(ERWorldCreatorConstants.GraceAssetModelName, graceAsset.ModelName);
         Assert.Equal(graceIds.AssetEntityId, graceAsset.EntityID);
         Assert.Equal(0xFFFFFFFFu, graceAsset.DisplayDataStruct.DrawGroups[0]);
+        Assert.Equal(0xFFFFFFFFu, graceAsset.DisplayDataStruct.AltDisplayGroupsMask[0]);
+        Assert.Equal(0xFFFFFFFFu, graceAsset.DisplayDataStruct.AltDrawGroupsMask[0]);
         Assert.Equal(-1, graceAsset.DisplayDataStruct.UnkC4);
-        Assert.Equal(new byte[] { 0, 0, 8, 31 }, graceAsset.TileLoadConfig.MapID);
+        Assert.Equal(uint.MaxValue, graceAsset.MapStudioLayer);
+        Assert.Equal(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, graceAsset.TileLoadConfig.MapID);
+        Assert.Equal(-1, graceAsset.TileLoadConfig.CullingHeightBehavior);
+        Assert.Equal((byte)0, graceAsset.isUsePartsDrawParamID);
+        Assert.Equal(0, graceAsset.PartsDrawParamID);
+        Assert.Equal((short)-1, graceAsset.UnkE3C);
+        Assert.Equal(-1, graceAsset.DisplayGroupStruct.Condition);
+        Assert.Equal((short)-1, graceAsset.DisplayGroupStruct.Unk26);
+        Assert.All(graceAsset.DisplayGroupStruct.DispGroups, g => Assert.Equal(0u, g));
+        Assert.Equal((byte)255, graceAsset.UnkT12);
+        Assert.Equal((short)-1, graceAsset.AssetSfxParamRelativeID);
+        Assert.Equal((short)-1, graceAsset.UnkT1E);
+        Assert.Equal(-1, graceAsset.UnkModelMaskAndAnimID);
+        Assert.Equal(-1, graceAsset.UnkT5C);
+        Assert.Equal(-1, graceAsset.UnkT60);
+        Assert.Equal(-1, graceAsset.UnkT64);
 
         var graceEnemy = reloaded.Parts.Enemies[0];
         Assert.Equal(ERWorldCreatorConstants.GraceEnemyNpcParamId, graceEnemy.NPCParamID);
         Assert.Equal(graceIds.EnemyEntityId, graceEnemy.EntityID);
         Assert.Equal("c0000_9000", graceEnemy.Name);
         Assert.Equal("c0000", graceEnemy.ModelName);
+        Assert.Equal(uint.MaxValue, graceEnemy.MapStudioLayer);
         Assert.NotEqual(graceEnemy.InstanceID, reloaded.Parts.Players[0].InstanceID);
         Assert.NotEqual(graceEnemy.InstanceID, reloaded.Parts.Players[1].InstanceID);
     }
@@ -284,8 +302,10 @@ public class ERMilestone1Tests
         Assert.Single(flver.Meshes);
         Assert.True(flver.Meshes[0].Vertices.Count >= 12);
 
-        // Verify LH CCW outward winding against vertex normals
+        // Verify LH CCW outward winding against vertex normals and single vanilla-matching base FaceSet
         var mesh = flver.Meshes[0];
+        Assert.Single(mesh.FaceSets);
+        Assert.Equal(FLVER2.FaceSet.FSFlags.None, mesh.FaceSets[0].Flags);
         var indices = mesh.FaceSets[0].Indices;
         Assert.True(indices.Count >= 12 && indices.Count % 3 == 0);
         for (int i = 0; i + 2 < indices.Count; i += 3)
@@ -302,12 +322,25 @@ public class ERMilestone1Tests
         var flverBytes = flver.Write(DCX.Type.None);
         var reloadedFlver = FLVER2.Read(flverBytes);
         Assert.Equal(ERWorldCreatorConstants.ErFlverVersion, reloadedFlver.Header.Version);
+        Assert.Equal(0, reloadedFlver.Header.Unk4C);
+        Assert.Equal((byte)2, reloadedFlver.Header.Unk5D);
+        Assert.Equal(4, reloadedFlver.Header.Unk68);
+        Assert.Single(reloadedFlver.GXLists);
+        Assert.Equal(0, reloadedFlver.Materials[0].GXIndex);
+        Assert.Equal(28, reloadedFlver.BufferLayouts[0].Size);
         Assert.Equal(stem, reloadedFlver.Nodes[0].Name);
+        Assert.Equal(ERWorldCreatorConstants.DefaultMatbinPath, reloadedFlver.Materials[0].MTD);
+        Assert.Contains(reloadedFlver.Materials[0].Textures, t => t.Path.EndsWith(ERWorldCreatorConstants.DefaultDiffuseTexture, StringComparison.OrdinalIgnoreCase));
 
         var mapBndBytes = ERCustomShapeBuilder.PackMapBnd("m31_08_00_00", "000100", flver);
         using var reloadedBnd = BND4.Read(mapBndBytes);
         Assert.Single(reloadedBnd.Files);
-        Assert.Contains($"{stem}.flver", reloadedBnd.Files[0].Name, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal($@"N:\GR\data\INTERROOT_win64\map\m31_08_00_00\{stem}\Model\{stem}.flver", reloadedBnd.Files[0].Name);
+
+        var embeddedBytes = ERCustomShapeBuilder.PackMapBnd("m31_08_00_00", "000100", flver, [0x54, 0x50, 0x46, 0x00], "aet210_023.tpf");
+        using var reloadedEmbeddedBnd = BND4.Read(embeddedBytes);
+        Assert.Equal(2, reloadedEmbeddedBnd.Files.Count);
+        Assert.Equal($@"N:\GR\data\INTERROOT_win64\map\m31_08_00_00\{stem}\Model\aet210_023.tpf", reloadedEmbeddedBnd.Files[1].Name);
 
         // Also verify custom AEG .geombnd.dcx packing
         var aegBytes = ERCustomShapeBuilder.PackCustomAegGeomBnd("aeg900_001", flver);
@@ -357,9 +390,10 @@ public class ERMilestone1Tests
         Assert.Equal(HavokSdk.Hk2018, info.Sdk);
 
         // Verify BXF4 h*/l* binder round-trip
-        var (bhd, bdt) = ERMapScaffolder.BuildCollisionBinder((@"h31_08_00_00\h31_08_00_00_000100.hkx.dcx", rawHkx));
+        var (bhd, bdt) = ERMapScaffolder.BuildCollisionBinder((@"m31_08_00_00\h31_08_00_00_000100.hkx.dcx", rawHkx));
         using var bxf = BXF4.Read(bhd, bdt);
         var entry = Assert.Single(bxf.Files);
+        Assert.StartsWith(@"m31_08_00_00\", entry.Name);
         var entryDoc = HavokFile.Read(DCX.Decompress(entry.Bytes).ToArray(), HavokProfile.ER);
         Assert.IsType<hkRootLevelContainer>(entryDoc.Root);
     }
@@ -409,9 +443,30 @@ public class ERMilestone1Tests
         var legacyMsbFile = legacyBundle.Files.Single(f => f.VfsPath == "/map/mapstudio/m31_08_00_00.msb.dcx");
         var legacyMsb = MSBE.Read(legacyMsbFile.Bytes);
         Assert.Equal("h000100_0000", legacyMsb.Parts.Enemies[0].CollisionPartName);
-        Assert.Equal(new byte[] { 0, 0, 8, 31 }, legacyMsb.Parts.MapPieces[0].TileLoadConfig.MapID);
-        Assert.Equal(new byte[] { 0, 0, 8, 31 }, legacyMsb.Parts.Collisions[0].TileLoadConfig.MapID);
+        Assert.Equal(uint.MaxValue, legacyMsb.Parts.MapPieces[0].MapStudioLayer);
+        Assert.Equal((byte)1, legacyMsb.Parts.MapPieces[0].isUsePartsDrawParamID);
+        Assert.Equal(2046, legacyMsb.Parts.MapPieces[0].PartsDrawParamID);
+        Assert.Equal((byte)0, legacyMsb.Parts.MapPieces[0].OverrideShadowOnly);
+        Assert.Equal((byte)0, legacyMsb.Parts.MapPieces[0].IsShadowOnly);
+        Assert.Equal((short)-1, legacyMsb.Parts.MapPieces[0].UnkE3C);
+        Assert.Equal(0xFFFFFFFFu, legacyMsb.Parts.MapPieces[0].DisplayDataStruct.AltDisplayGroupsMask[0]);
+        Assert.Equal(0xFFFFFFFFu, legacyMsb.Parts.MapPieces[0].DisplayDataStruct.AltDrawGroupsMask[0]);
+        Assert.Equal(uint.MaxValue, legacyMsb.Parts.Collisions[0].MapStudioLayer);
+        Assert.Equal(0, legacyMsb.Parts.Collisions[0].PartsDrawParamID);
+        Assert.Equal((short)-1, legacyMsb.Parts.Collisions[0].UnkE3C);
+        Assert.Equal(0xFFFFFFFFu, legacyMsb.Parts.Collisions[0].DisplayDataStruct.AltDisplayGroupsMask[0]);
+        Assert.Equal(0xFFFFFFFFu, legacyMsb.Parts.Collisions[0].DisplayDataStruct.AltDrawGroupsMask[0]);
+        Assert.Equal(1, legacyMsb.Parts.Collisions[0].DisplayGroupStruct.Condition);
+        Assert.Equal((short)-1, legacyMsb.Parts.Collisions[0].DisplayGroupStruct.Unk26);
+        Assert.All(legacyMsb.Parts.Collisions[0].DisplayGroupStruct.DispGroups, g => Assert.Equal(0u, g));
+        Assert.Equal(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, legacyMsb.Parts.MapPieces[0].TileLoadConfig.MapID);
+        Assert.Equal(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, legacyMsb.Parts.Collisions[0].TileLoadConfig.MapID);
         Assert.Equal((byte)255, legacyMsb.Parts.Collisions[0].OutdoorIndoorType);
+
+        var hBhd = legacyBundle.Files.Single(f => f.VfsPath == "/map/m31/m31_08_00_00/h31_08_00_00.hkxbhd").Bytes;
+        var hBdt = legacyBundle.Files.Single(f => f.VfsPath == "/map/m31/m31_08_00_00/h31_08_00_00.hkxbdt").Bytes;
+        using var legacyHBxf = BXF4.Read(hBhd, hBdt);
+        Assert.StartsWith(@"m31_08_00_00\", Assert.Single(legacyHBxf.Files).Name);
 
         // 2. Overworld 2x2 Tile Grid bundle
         var overworldOpts = new ERMapScaffoldOptions
@@ -479,19 +534,21 @@ public class ERMilestone1Tests
 
             Assert.Equal(100, getVersion());
 
-            // 1. WorldLoadList DCX merge
+            // 1. WorldLoadList DCX merge (also normalizes stale lowercase map:/mapstudio/ entries)
             var baselineList = new LoadList();
             baselineList.Lines.Add(new LoadListLine("map:/MapStudio/m10_00_00_00.msb"));
+            baselineList.Lines.Add(new LoadListLine("map:/mapstudio/m01_00_00_00.msb"));
             var inLoadListDcx = DCX.Compress(baselineList.Write(), ERWorldCreatorConstants.ErDcxType);
 
             var outBuf = new byte[64 * 1024];
-            int rc = mergeLoadList(inLoadListDcx, inLoadListDcx.Length, "m31_08_00_00,m10_00_00_00", outBuf, outBuf.Length, out int outSize);
+            int rc = mergeLoadList(inLoadListDcx, inLoadListDcx.Length, "m31_08_00_00,m10_00_00_00,m01_00_00_00", outBuf, outBuf.Length, out int outSize);
             Assert.Equal(1, rc);
             Assert.True(outSize > 0);
 
             var mergedLoadListRaw = DCX.Decompress(outBuf.AsSpan(0, outSize).ToArray()).ToArray();
             var mergedList = LoadList.Read(mergedLoadListRaw);
             Assert.Equal(1, mergedList.Lines.Count(l => string.Equals(l.Path, "map:/MapStudio/m10_00_00_00.msb", StringComparison.OrdinalIgnoreCase)));
+            Assert.Equal(1, mergedList.Lines.Count(l => string.Equals(l.Path, "map:/MapStudio/m01_00_00_00.msb", StringComparison.Ordinal)));
             Assert.Contains(mergedList.Lines, l => l.Path == "map:/MapStudio/m31_08_00_00.msb");
 
             // 2. EventFlagAllocList DCX merge (legacy + openmap separation)
@@ -512,6 +569,7 @@ public class ERMilestone1Tests
             Assert.True(deployRes.Success, deployRes.Error);
             Assert.True(File.Exists(deployRes.DllPath));
             Assert.True(File.Exists(deployRes.IniPath));
+            Assert.Contains("ModRoot=..", File.ReadAllText(deployRes.IniPath));
 
             rc = syncDirectoryW(tempModRoot, out int discoveredCount);
             Assert.Equal(1, rc);
@@ -528,5 +586,55 @@ public class ERMilestone1Tests
         {
             NativeLibrary.Free(handle);
         }
+    }
+
+    [Fact]
+    public void ScaleHavokCollisionDocument_ExpandsBoundingBoxByNonUniformScaleAndValidates()
+    {
+        var boxVertices = new List<Vector3>
+        {
+            new(-32f, -1f, -32f), new(32f, -1f, -32f), new(32f, 0f, -32f), new(-32f, 0f, -32f),
+            new(-32f, -1f,  32f), new(32f, -1f,  32f), new(32f, 0f,  32f), new(-32f, 0f,  32f)
+        };
+        var boxIndices = new List<int>
+        {
+            // top (y=0) and bottom (y=-1) and 4 sides
+            3, 2, 6,  3, 6, 7,
+            0, 5, 1,  0, 4, 5,
+            0, 1, 2,  0, 2, 3,
+            4, 6, 5,  4, 7, 6,
+            0, 3, 7,  0, 7, 4,
+            1, 5, 6,  1, 6, 2
+        };
+        var mats = Enumerable.Repeat(ERWorldCreatorConstants.DefaultWalkableMaterialId, boxIndices.Count / 3).ToList();
+
+        var sourceDoc = ERHavokCollisionBuilder.BuildStandaloneErDocument(boxVertices, boxIndices, mats, "h000100");
+        var scale = new Vector3(7.73f, 1.0f, 8.16f);
+        Assert.True(ERHavokCollisionBuilder.HasNonUnitScale(scale));
+        Assert.False(ERHavokCollisionBuilder.HasNonUnitScale(Vector3.One));
+
+        var scaledDoc = ERHavokCollisionBuilder.ScaleHavokCollisionDocument(sourceDoc, scale, "h000100");
+        var submeshes = CollisionGeometry.Submeshes(scaledDoc.Objects);
+        Assert.NotEmpty(submeshes);
+
+        var pts = submeshes.SelectMany(m => m).ToArray();
+        int triCount = pts.Length / 3;
+        var report = ERHavokCollisionValidator.ValidateDocument(scaledDoc, "h01_00_00_00_000100.hkx.dcx", triCount);
+        Assert.True(report.IsValid, string.Join("; ", report.Errors));
+
+        var min = new Vector3(float.MaxValue);
+        var max = new Vector3(float.MinValue);
+        foreach (var p in pts)
+        {
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+        }
+
+        Assert.InRange(min.X, -247.5f, -247.2f);
+        Assert.InRange(max.X, 247.2f, 247.5f);
+        Assert.InRange(min.Y, -1.05f, -0.95f);
+        Assert.InRange(max.Y, -0.05f, 0.05f);
+        Assert.InRange(min.Z, -261.3f, -261.0f);
+        Assert.InRange(max.Z, 261.0f, 261.3f);
     }
 }

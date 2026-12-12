@@ -82,6 +82,7 @@ public class EntReplicateAction : ViewportAction, IMapHistoryItem
             {
                 var map = CloneMaps[i] as MapContainer;
 
+                Clones[i].ContainingMap = map;
                 Place(CloneSources[i], Clones[i], map);
 
                 Clones[i].AssignDrawable();
@@ -137,6 +138,7 @@ public class EntReplicateAction : ViewportAction, IMapHistoryItem
                 }
 
                 MsbEntity newobj = (MsbEntity)source.Clone();
+                newobj.ContainingMap = map;
                 newobj.Name = MsbNaming.MakeUnique(source.Name, names, alwaysNew: true);
 
                 Place(source, newobj, map);

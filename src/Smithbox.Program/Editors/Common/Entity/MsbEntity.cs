@@ -40,7 +40,14 @@ public class MsbEntity : Entity
     public MapContainer ContainingMap
     {
         get => (MapContainer)Container;
-        set => Container = value;
+        set
+        {
+            Container = value;
+            if (value != null)
+            {
+                _mapID = value.Name;
+            }
+        }
     }
     public override string PrettyName
     {
@@ -62,8 +69,14 @@ public class MsbEntity : Entity
         Type != MsbEntityType.DS2Event &&
         Type != MsbEntityType.MapLimitArea;
 
+    private string _mapID;
+
     [XmlIgnore]
-    public string MapID { get; set; }
+    public string MapID
+    {
+        get => Container?.Name ?? _mapID;
+        set => _mapID = value;
+    }
 
     public MsbEntity(IUniverse owner, ObjectContainer map, object msbo, MsbEntityType type) : base(owner, map, msbo)
     {
@@ -71,7 +84,7 @@ public class MsbEntity : Entity
         Container = map;
         WrappedObject = msbo;
         Type = type;
-        MapID = map.Name;
+        MapID = map?.Name;
     }
 
     public void AssignDrawable()

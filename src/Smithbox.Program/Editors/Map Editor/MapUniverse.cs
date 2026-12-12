@@ -2,6 +2,7 @@
 using Microsoft.Extensions.Logging;
 using SoulsFormats;
 using StudioCore.Editors.Common;
+using StudioCore.Editors.MapEditor.ERWorldCreator;
 using StudioCore.Logger;
 using StudioCore.Renderer;
 using StudioCore.Utilities;
@@ -917,6 +918,17 @@ public class MapUniverse : IUniverse
         navSaved |= SaveFile(map, MapFileType.NVVA, () => View.HavokNavmeshBank.SaveNVVA(map));
 
         // Only these projects are supported for collision editing within the Map Editor
+        if (Project.Descriptor.ProjectType is ProjectType.ER
+            && ERHavokCollisionBuilder.CountScaledCollisionsForMap(map) > 0)
+        {
+            var bakeRes = ERHavokCollisionBuilder.BakeScaledCollisionsForMap(View, map);
+            if (bakeRes.BakedParts > 0)
+                collisionSaved = true;
+
+            if (!bakeRes.Success && !string.IsNullOrEmpty(bakeRes.Error))
+                Smithbox.LogError(this, $"[ERWorldCreator] Auto-baking scaled collision in {map.Name} failed: {bakeRes.Error}");
+        }
+
         if (Project.Descriptor.ProjectType is ProjectType.ER
             or ProjectType.AC6
             or ProjectType.NR

@@ -420,6 +420,25 @@ public class VulkanViewport : IViewport
                 ResourceLoadWindow.Display(p, s, loadPanelHeight);
             }
 
+            if (Owner is MapUniverse dropUniverse
+                && dropUniverse.View?.ERWorldCreatorTool is { DraggingAssetEntry: not null } creatorTool)
+            {
+                ImGui.SetCursorScreenPos(p);
+                ImGui.Dummy(s);
+                if (ImGui.BeginDragDropTarget())
+                {
+                    unsafe
+                    {
+                        var payload = ImGui.AcceptDragDropPayload(Editors.MapEditor.ERWorldCreator.ERWorldCreatorTool.AssetDragDropPayloadType);
+                        if (!payload.IsNull)
+                        {
+                            creatorTool.HandleViewportAssetDrop(this, ImGui.GetMousePos() - new Vector2(X, Y));
+                        }
+                    }
+                    ImGui.EndDragDropTarget();
+                }
+            }
+
             IsViewportVisible = true;
         }
         else

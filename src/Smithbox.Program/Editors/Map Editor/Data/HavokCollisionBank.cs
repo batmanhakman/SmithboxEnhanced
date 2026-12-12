@@ -1,7 +1,11 @@
-﻿using Havok.Shared;
+﻿using Havok.Builders;
+using Havok.Files;
+using Havok.Formats.Tagfile;
+using Havok.Shared;
 using SoulsFormats;
 using StudioCore.Editors.Common;
 using StudioCore.Renderer;
+using System.Text.RegularExpressions;
 using Tracy;
 
 namespace StudioCore.Editors.MapEditor;
@@ -380,11 +384,25 @@ public class HavokCollisionBank
     /// </summary>
     private BinderReader OpenCollisionBinder(string mapId, string type)
     {
+        return OpenCollisionBinder(mapId, type, logMissing: true);
+    }
+
+    /// <summary>
+    /// Opens the collision binder of one type of a map without logging an error if the binder does not exist.
+    /// </summary>
+    private BinderReader OpenCollisionBinderQuiet(string mapId, string type)
+    {
+        return OpenCollisionBinder(mapId, type, logMissing: false);
+    }
+
+    private BinderReader OpenCollisionBinder(string mapId, string type, bool logMissing)
+    {
         var (bhdPath, bdtPath) = GetBinderPaths(mapId, type);
 
         if (!Project.VFS.FS.FileExists(bdtPath) || !Project.VFS.FS.FileExists(bhdPath))
         {
-            Smithbox.LogError(this, LOC.Get("MAP_Data_Failed_Find_HKXBND", bdtPath));
+            if (logMissing)
+                Smithbox.LogError(this, LOC.Get("MAP_Data_Failed_Find_HKXBND", bdtPath));
             return null;
         }
 
@@ -860,7 +878,9 @@ public class HavokCollisionBank
         }
         else
         {
-            folder = $"{type}{mapId.Substring(1)}";
+            folder = Project.Descriptor.ProjectType is ProjectType.ER or ProjectType.NR or ProjectType.AC6 or ProjectType.DB or ProjectType.DB_NT
+                ? mapId
+                : $"{type}{mapId.Substring(1)}";
             compression = GetDefaultCollisionDcxType(Project.Descriptor.ProjectType);
             flags = Binder.FileFlags.Flag1;
             compressionType = DCX.Type.None;
@@ -918,6 +938,264 @@ public class HavokCollisionBank
     public IReadOnlyList<string> GetMapCollisionNames(string mapId)
     {
         return MapCollisions.TryGetValue(mapId, out var names) ? names.ToList() : new List<string>();
+    }
+
+    /// <summary>
+    /// The collision file names for a map, peeking loose files or binders on disk/VFS if the bank hasn't listed them
+    /// (for example when collision model loading is disabled).
+    /// </summary>
+    public IReadOnlyList<string> GetAllMapCollisionNames(string mapId)
+    {
+        var result = new HashSet<string>(GetMapCollisionNames(mapId), StringComparer.OrdinalIgnoreCase);
+
+        if (MapCollisions.ContainsKey(mapId))
+            return result.ToList();
+
+        if (IsLooseGame)
+        {
+            try
+            {
+                foreach (var path in Project.VFS.FS.GetFileNamesWithExtensions(Path.Join("map", mapId), ".hkx"))
+                {
+                    var name = Path.GetFileName(path);
+                    if (name.Length >= 2 && char.ToLowerInvariant(name[0]) is 'h' or 'l')
+                        result.Add(name);
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore missing directory when peeking
+            }
+        }
+        else
+        {
+            foreach (var type in GetCollisionBinderTypes())
+            {
+                try
+                {
+                    using var binder = OpenCollisionBinderQuiet(mapId, type);
+                    if (binder == null)
+                        continue;
+
+                    foreach (var file in GetCollisionFiles(binder))
+                    {
+                        result.Add(file.Name.Split('\\')[1]);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Ignore unreadable/missing binder when peeking
+                }
+            }
+        }
+
+        return result.ToList();
+    }
+
+    /// <summary>
+    /// Renames the physics body or bodies inside a Havok collision document to match the target collision model.
+    /// </summary>
+    public static void RenameCollisionDocumentBodies(Havok.HavokDocument document, string sourceModelId, string targetModelId, string targetBodyName)
+    {
+        var bodies = CollisionGeometry.Bodies(document.Objects).ToList();
+
+        if (bodies.Count == 0)
+            return;
+
+        foreach (var body in bodies)
+        {
+            if (HkpMeshShapeRebuild.GetBodyName(body) is string hkpName)
+            {
+                var newName = bodies.Count == 1 ? targetBodyName : ReplaceModelId(hkpName, sourceModelId, targetModelId);
+                HkpMeshShapeRebuild.SetBodyName(body, newName);
+                continue;
+            }
+
+            switch (body)
+            {
+                case Havok.hk2014.hknpBodyCinfo b:
+                    b.m_name = bodies.Count == 1 ? targetBodyName : ReplaceModelId(b.m_name, sourceModelId, targetModelId);
+                    break;
+                case Havok.hk2016.hknpBodyCinfo b:
+                    b.m_name = bodies.Count == 1 ? targetBodyName : ReplaceModelId(b.m_name, sourceModelId, targetModelId);
+                    break;
+                case Havok.hk2018.hknpBodyCinfo b:
+                    b.m_name = bodies.Count == 1 ? targetBodyName : ReplaceModelId(b.m_name, sourceModelId, targetModelId);
+                    break;
+                case Havok.hk2019.hknpBodyCinfo b:
+                    b.m_name = bodies.Count == 1 ? targetBodyName : ReplaceModelId(b.m_name, sourceModelId, targetModelId);
+                    break;
+            }
+        }
+    }
+
+    private static string ReplaceModelId(string currentName, string sourceId, string targetId)
+    {
+        if (string.IsNullOrEmpty(currentName) || string.IsNullOrEmpty(sourceId) ||
+            !currentName.Contains(sourceId, StringComparison.OrdinalIgnoreCase))
+        {
+            return currentName;
+        }
+
+        return Regex.Replace(currentName, Regex.Escape(sourceId), targetId, RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>
+    /// Re-serializes a tagfile Havok document against the target binder's compendium (or inline TYPE section when
+    /// none is supplied) so it can be stored and read inside the target map's binder.
+    /// </summary>
+    public static Havok.HavokDocument RebindTagfileDocument(Havok.HavokDocument document, Havok.HavokCompendium targetCompendium)
+    {
+        if (document.Container != Havok.HavokContainer.Tagfile)
+            return document;
+
+        var usableCompendium = targetCompendium != null && targetCompendium.Sdk == document.Profile.Sdk
+            ? targetCompendium
+            : null;
+
+        var serializer = new HavokTagfileSerializer(HavokFile.ClassSetFor(document.Profile), HavokFile.DialectFor(document.Profile.Sdk));
+        if (usableCompendium != null)
+            serializer.LoadCompendium(usableCompendium);
+
+        var bytes = serializer.Write(document.Root);
+        return HavokFile.Read(bytes, document.Profile, usableCompendium);
+    }
+
+    private Havok.HavokCompendium ReadBinderCompendium(string mapId, string type, Havok.HavokProfile profile)
+    {
+        if (IsLooseGame)
+            return null;
+
+        using var binder = OpenCollisionBinderQuiet(mapId, type);
+        return binder == null ? null : HavokCompendiumSource.Find(binder)?.Unified(profile);
+    }
+
+    private Havok.HavokDocument ReadSingleCollisionClone(string sourceMapId, string type, string sourceFileName)
+    {
+        if (PeekEditableDocument(sourceFileName) is { } loadedDoc)
+        {
+            var clonedBytes = HavokFile.Write(loadedDoc);
+            return HavokFile.Read(clonedBytes, loadedDoc.Profile, loadedDoc.Compendium);
+        }
+
+        var profile = Havok.HavokProfile.FromGame(Project.Descriptor.ProjectType.ToString());
+        if (profile == null)
+            return null;
+
+        try
+        {
+            if (IsLooseGame)
+            {
+                var loosePath = Path.Join("map", sourceMapId, sourceFileName);
+                var data = Project.VFS.ProjectFS.FileExists(loosePath)
+                    ? Project.VFS.ProjectFS.ReadFile(loosePath)
+                    : Project.VFS.FS.ReadFile(loosePath);
+
+                if (data == null)
+                    return null;
+
+                var bytes = DCX.Is(data.Value) ? DCX.Decompress(data.Value) : data.Value;
+                return HavokFile.Read(bytes.ToArray(), profile);
+            }
+
+            using var binder = OpenCollisionBinderQuiet(sourceMapId, type);
+            if (binder == null)
+                return null;
+
+            var file = GetCollisionFiles(binder)
+                .FirstOrDefault(f => string.Equals(f.Name.Split('\\')[1], sourceFileName, StringComparison.OrdinalIgnoreCase));
+
+            if (file == null)
+                return null;
+
+            var compendium = HavokCompendiumSource.Find(binder)?.Unified(profile);
+            var raw = binder.ReadFile(file);
+            var decompressed = DCX.Is(raw) ? DCX.Decompress(raw) : raw;
+            return HavokFile.Read(decompressed.ToArray(), profile, compendium);
+        }
+        catch (Exception e)
+        {
+            Smithbox.LogError(this, LOC.Get("MAP_Data_Failed_Read_HKX", sourceFileName), e);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Copies all existing layers (h, l, f) of a collision model from one map to another under a new model ID,
+    /// renaming bodies, rebinding tagfile compendiums, and writing the target binders into the project.
+    /// </summary>
+    public bool CopyMapCollision(string sourceMapId, string sourceModelId, string targetMapId, string targetModelId, out List<string> copiedTypes)
+    {
+        copiedTypes = new List<string>();
+        var naming = CollisionEditorNaming.For(Project.Descriptor.ProjectType.ToString());
+
+        foreach (var type in GetCollisionBinderTypes())
+        {
+            var sourceFileName = naming.FileName(type, sourceMapId, sourceModelId);
+            var targetFileName = naming.FileName(type, targetMapId, targetModelId);
+
+            var doc = ReadSingleCollisionClone(sourceMapId, type, sourceFileName);
+            if (doc == null)
+                continue;
+
+            RenameCollisionDocumentBodies(doc, sourceModelId, targetModelId, naming.BodyName(type, targetModelId));
+
+            if (doc.Container == Havok.HavokContainer.Tagfile)
+            {
+                var targetCompendium = ReadBinderCompendium(targetMapId, type, doc.Profile);
+                doc = RebindTagfileDocument(doc, targetCompendium);
+            }
+
+            AddMapCollision(targetMapId, type, targetFileName, doc);
+            copiedTypes.Add(type);
+        }
+
+        foreach (var type in copiedTypes)
+        {
+            SaveMapCollision(targetMapId, type);
+
+            if (!IsLooseGame)
+            {
+                var (bhdPath, _) = GetBinderPaths(targetMapId, type);
+                RegisterCollisionBinderLocatorEntry(bhdPath);
+            }
+        }
+
+        return copiedTypes.Count > 0;
+    }
+
+    private void RegisterCollisionBinderLocatorEntry(string bhdVfsPath)
+    {
+        if (Project?.Locator?.CollisionFiles == null || string.IsNullOrEmpty(bhdVfsPath))
+            return;
+
+        var normalized = bhdVfsPath.Replace('\\', '/');
+        if (!normalized.StartsWith('/'))
+            normalized = "/" + normalized;
+
+        if (Project.Locator.CollisionFiles.Entries.Any(e => string.Equals(e.Path, normalized, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var lastSlash = normalized.LastIndexOf('/');
+        var stem = Path.GetFileNameWithoutExtension(normalized);
+
+        var entry = new FileDictionaryEntry
+        {
+            Archive = "",
+            Path = normalized,
+            Folder = lastSlash > 0 ? normalized[..lastSlash] : "",
+            Filename = stem,
+            Extension = "hkxbhd",
+            Validated = true
+        };
+
+        Project.Locator.CollisionFiles.Entries.Add(entry);
+
+        if (Project.Locator.HavokCollisionFiles != null &&
+            !Project.Locator.HavokCollisionFiles.Entries.Any(e => string.Equals(e.Path, normalized, StringComparison.OrdinalIgnoreCase)))
+        {
+            Project.Locator.HavokCollisionFiles.Entries.Add(entry);
+        }
     }
 
     /// <summary>

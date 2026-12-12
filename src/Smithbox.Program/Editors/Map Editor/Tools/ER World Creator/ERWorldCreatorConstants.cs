@@ -36,10 +36,10 @@ public static class ERWorldCreatorConstants
     public const uint DefaultWalkableMaterialId = 2; // Rock / Stone
     public const byte DefaultSolidHitFilterId = 8;    // Normal solid
 
-    public const string DefaultMatbinPath = @"M[AMSN].matbin";
-    public const string DefaultDiffuseTexture = "AET000_001_a.tif";
-    public const string DefaultNormalTexture = "AET000_001_n.tif";
-    public const string DefaultMetallicTexture = "AET000_001_m.tif";
+    public const string DefaultMatbinPath = @"N:\GR\data\Material\mtd\Map_m60_00\matxml\AEG100_017.matxml";
+    public const string DefaultDiffuseTexture = "AET000_003_a.tif";
+    public const string DefaultNormalTexture = "AET000_003_n.tif";
+    public const string DefaultMetallicTexture = "";
 
     public sealed record ERMapSlotPreset(string MapId, string Label, bool IsOverworld, string Notes);
 
@@ -50,7 +50,8 @@ public static class ERWorldCreatorConstants
         string MatbinPath,
         string AlbedoTexture,
         string NormalTexture,
-        string MetallicTexture);
+        string MetallicTexture,
+        float DefaultUvScale = 0.25f);
 
     public readonly record struct ERGraceIds(
         uint AssetEntityId,
@@ -88,11 +89,12 @@ public static class ERWorldCreatorConstants
 
     public static readonly ERMaterialPreset[] MaterialPresets =
     [
-        new("ER Stone Blockout", @"M[AMSN].matbin", "AET000_001_a.tif", "AET000_001_n.tif", "AET000_001_m.tif"),
-        new("ER Dungeon Slate", @"M[AMSN].matbin", "AET000_003_a.tif", "AET000_003_n.tif", "AET000_003_m.tif"),
-        new("ER Grass / Dirt Terrain", @"M[AMSN].matbin", "AET000_005_a.tif", "AET000_005_n.tif", "AET000_005_m.tif"),
-        new("ER Wood / Timber", @"M[AMSN].matbin", "AET000_008_a.tif", "AET000_008_n.tif", "AET000_008_m.tif"),
-        new("ER System Gray Blockout", @"M[AMSN].matbin", "SYSTEX_White.tif", "SYSTEX_DummyNormal.tif", "SYSTEX_Black.tif")
+        new("ER Limgrave Grass Plains", @"N:\GR\data\Material\mtd\Map_m60_00\matxml\AEG100_017.matxml", "AET000_003_a.tif", "AET000_003_n.tif", "", DefaultUvScale: 0.55f),
+        new("ER Stone Blockout", @"N:\GR\data\Material\mtd\Map_m10_00\matxml\m10_00_067.matxml", "AET210_023_a.tif", "AET210_023_n.tif", "AET210_023_m.tif"),
+        new("ER Dungeon Slate", @"N:\GR\data\Material\mtd\Map_m10_00\matxml\m10_00_203.matxml", "AET210_029_a.tif", "AET210_029_n.tif", "AET210_029_m.tif"),
+        new("ER Flagstone / Brick", @"N:\GR\data\Material\mtd\Map_m10_00\matxml\m10_00_204.matxml", "AET210_046_a.tif", "AET210_046_n.tif", "AET210_046_m.tif"),
+        new("ER Weathered Masonry", @"N:\GR\data\Material\mtd\Map_m10_00\matxml\m10_00_205.matxml", "AET210_047_a.tif", "AET210_047_n.tif", "AET210_047_m.tif"),
+        new("ER Dark Stone Trim", @"N:\GR\data\Material\mtd\Map_m10_00\matxml\m10_00_206.matxml", "AET210_048_a.tif", "AET210_048_n.tif", "AET210_048_m.tif")
     ];
 
     private static readonly Regex ErMapIdRegex = new(@"^m(\d{2})_(\d{2})_(\d{2})_(\d{2})$", RegexOptions.Compiled);
@@ -184,6 +186,12 @@ public static class ERWorldCreatorConstants
     public static string GetEmevdVfsPath(string mapId) =>
         $"/event/{mapId}.emevd.dcx";
 
+    public static string GetNvaVfsPath(string mapId) =>
+        $"/map/mapstudio/{mapId}.nva.dcx";
+
+    public static string GetNvmHktBndVfsPath(string mapId) =>
+        $"/map/{mapId.Substring(0, 3)}/{mapId}/{mapId}.nvmhktbnd.dcx";
+
     public static string GetGparamFileStem(string mapId)
     {
         if (TryParseMapId(mapId, out var aa, out var bb, out _, out _))
@@ -222,4 +230,34 @@ public static class ERWorldCreatorConstants
         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
         0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu
     ];
+
+    public static uint[] CreateBit0GroupMask() =>
+    [
+        0x00000001u, 0u, 0u, 0u,
+        0u, 0u, 0u, 0u
+    ];
+
+    /// <summary>
+    /// Populates all six DisplayDataStruct group/mask arrays and UnkC4 = -1 so ER alt-group merging never zeroes active groups.
+    /// </summary>
+    public static void ApplyDisplayDataMasks(
+        MSBE.Part.DisplayDataStruct display,
+        uint[] dispMask = null,
+        uint[] drawMask = null)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+
+        var dMask = dispMask ?? CreateFullGroupMask();
+        var drMask = drawMask ?? dMask;
+        int dLen = Math.Min(dMask.Length, 8);
+        int drLen = Math.Min(drMask.Length, 8);
+
+        Array.Copy(dMask, display.DisplayGroups, dLen);
+        Array.Copy(dMask, display.AltDisplayGroups, dLen);
+        Array.Copy(dMask, display.AltDisplayGroupsMask, dLen);
+        Array.Copy(drMask, display.DrawGroups, drLen);
+        Array.Copy(drMask, display.AltDrawGroups, drLen);
+        Array.Copy(drMask, display.AltDrawGroupsMask, drLen);
+        display.UnkC4 = -1;
+    }
 }

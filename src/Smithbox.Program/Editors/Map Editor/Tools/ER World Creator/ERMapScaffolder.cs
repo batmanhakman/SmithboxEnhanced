@@ -38,7 +38,7 @@ public sealed class ERMapScaffoldOptions
 
     public Vector3 PlayerSpawnPosition { get; set; } = new(0.0f, 1.0f, 0.0f);
     public bool IncludeSiteOfGrace { get; set; } = true;
-    public Vector3 GraceOffset { get; set; } = new(3.0f, 0.0f, 3.0f);
+    public Vector3 GraceOffset { get; set; } = new(3.0f, -1.0f, 3.0f);
 
     public bool IncludeStarterFloor { get; set; } = true;
     public Vector3 StarterFloorSize { get; set; } = new(32.0f, 1.0f, 32.0f);
@@ -95,8 +95,8 @@ public static class ERMapScaffolder
 {
     private static readonly string[] BaselineGparamCandidates =
     [
-        "/param/drawparam/m60_00_0000.gparam.dcx",
         "/param/drawparam/m10_00_0000.gparam.dcx",
+        "/param/drawparam/m60_00_0000.gparam.dcx",
         "/param/drawparam/m31_00_0000.gparam.dcx",
         "/param/drawparam/default.gparam.dcx"
     ];
@@ -206,12 +206,15 @@ public static class ERMapScaffolder
             Position = playerSpawnPosition,
             Rotation = Vector3.Zero,
             Scale = Vector3.One,
+            MapStudioLayer = uint.MaxValue,
             EntityID = 0,
             InstanceID = 0,
+            isUsePartsDrawParamID = 0,
+            PartsDrawParamID = 0,
             UnkE3C = -1,
             DisplayDataStruct = new MSBE.Part.DisplayDataStruct(),
             UnkStruct8 = new MSBE.Part.UnkStruct8(),
-            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 }
+            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 }
         };
         ApplyMapTileAndFullDisplay(spawnPart.DisplayDataStruct, spawnPart.TileLoadConfig, mapId);
         msb.Parts.Players.Add(spawnPart);
@@ -232,12 +235,30 @@ public static class ERMapScaffolder
                 Position = gracePosition,
                 Rotation = Vector3.Zero,
                 Scale = Vector3.One,
+                MapStudioLayer = uint.MaxValue,
                 EntityID = graceIds.AssetEntityId,
                 InstanceID = 9000,
+                isUsePartsDrawParamID = 0,
+                PartsDrawParamID = 0,
+                IsDirLightShadowSrc = 1,
+                IsShadowDest = 1,
                 UnkE3C = -1,
+                UnkT12 = 255,
+                AssetSfxParamRelativeID = -1,
+                UnkT1E = -1,
+                UnkT24 = 255,
+                UnkT25 = 255,
+                UnkT26 = 255,
+                UnkT27 = 255,
+                PickUpItemLotParamID = -1,
+                BreakItemLotParamID = -1,
+                UnkModelMaskAndAnimID = -1,
+                UnkT5C = -1,
+                UnkT60 = -1,
+                UnkT64 = -1,
                 DisplayDataStruct = new MSBE.Part.DisplayDataStruct(),
-                DisplayGroupStruct = new MSBE.Part.DisplayGroupStruct(),
-                GparamConfigStruct = new MSBE.Part.GparamConfigStruct(),
+                DisplayGroupStruct = new MSBE.Part.DisplayGroupStruct { Condition = -1, Unk26 = -1 },
+                GparamConfigStruct = new MSBE.Part.GparamConfigStruct { LightSetID = -1, FogParamID = -1 },
                 GrassConfigStruct = new MSBE.Part.GrassConfigStruct
                 {
                     GrassConfigStruct_Unk18 = -1,
@@ -245,7 +266,7 @@ public static class ERMapScaffolder
                 },
                 UnkStruct8 = new MSBE.Part.UnkStruct8(),
                 UnkStruct9 = new MSBE.Part.UnkStruct9(),
-                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 },
+                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 },
                 UnkStruct11 = new MSBE.Part.UnkStruct11()
             };
             ApplyMapTileAndFullDisplay(graceAsset.DisplayDataStruct, graceAsset.TileLoadConfig, mapId);
@@ -265,17 +286,22 @@ public static class ERMapScaffolder
                 Position = gracePosition,
                 Rotation = Vector3.Zero,
                 Scale = Vector3.One,
+                MapStudioLayer = uint.MaxValue,
                 EntityID = graceIds.EnemyEntityId,
                 InstanceID = 9000,
+                isUsePartsDrawParamID = 0,
+                PartsDrawParamID = 0,
+                IsDirLightShadowSrc = 1,
+                IsShadowDest = 1,
                 UnkE3C = -1,
                 ThinkParamID = ERWorldCreatorConstants.GraceEnemyThinkParamId,
                 NPCParamID = ERWorldCreatorConstants.GraceEnemyNpcParamId,
                 TalkID = ERWorldCreatorConstants.GraceEnemyTalkId,
                 CollisionPartName = null,
                 DisplayDataStruct = new MSBE.Part.DisplayDataStruct(),
-                GparamConfigStruct = new MSBE.Part.GparamConfigStruct(),
+                GparamConfigStruct = new MSBE.Part.GparamConfigStruct { LightSetID = -1, FogParamID = -1 },
                 UnkStruct8 = new MSBE.Part.UnkStruct8(),
-                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 }
+                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 }
             };
             ApplyMapTileAndFullDisplay(graceEnemy.DisplayDataStruct, graceEnemy.TileLoadConfig, mapId);
             msb.Parts.Enemies.Add(graceEnemy);
@@ -288,12 +314,15 @@ public static class ERMapScaffolder
                 Position = gracePosition + new Vector3(0.0f, 0.25f, 1.5f),
                 Rotation = Vector3.Zero,
                 Scale = Vector3.One,
+                MapStudioLayer = uint.MaxValue,
                 EntityID = graceIds.PlayerSpawnEntityId,
                 InstanceID = 9001,
+                isUsePartsDrawParamID = 0,
+                PartsDrawParamID = 0,
                 UnkE3C = -1,
                 DisplayDataStruct = new MSBE.Part.DisplayDataStruct(),
                 UnkStruct8 = new MSBE.Part.UnkStruct8(),
-                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 }
+                TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 }
             };
             ApplyMapTileAndFullDisplay(warpSpawn.DisplayDataStruct, warpSpawn.TileLoadConfig, mapId);
             msb.Parts.Players.Add(warpSpawn);
@@ -597,7 +626,8 @@ public static class ERMapScaffolder
                     floorSize.X, floorSize.Y, floorSize.Z, materialPreset);
 
                 var flver = ERCustomShapeBuilder.BuildFlver2(stem, spec, materialBank);
-                var mapBndBytes = ERCustomShapeBuilder.PackMapBnd(mapId, id6, flver);
+                ERCustomShapeBuilder.TryLoadEmbeddedAetTpf(tryReadVfs, spec.AlbedoTexture, out var embeddedTpf, out var embeddedTpfName);
+                var mapBndBytes = ERCustomShapeBuilder.PackMapBnd(mapId, id6, flver, embeddedTpf, embeddedTpfName);
 
                 bundle.Files.Add(new ERScaffoldedFile
                 {
@@ -636,8 +666,8 @@ public static class ERMapScaffolder
                 if (!loReport.IsValid)
                     throw new InvalidDataException($"Starter Lo-res Havok 2018 collision failed validation: {string.Join("; ", loReport.Errors)}");
 
-                hiEntries.Add(($@"h{mapId.Substring(1)}\{hiFileName}", HavokFile.Write(hiDoc)));
-                loEntries.Add(($@"l{mapId.Substring(1)}\{loFileName}", HavokFile.Write(loDoc)));
+                hiEntries.Add(($@"{mapId}\{hiFileName}", HavokFile.Write(hiDoc)));
+                loEntries.Add(($@"{mapId}\{loFileName}", HavokFile.Write(loDoc)));
 
                 msb.Models.Collisions.Add(new MSBE.Model.Collision
                 {
@@ -703,9 +733,44 @@ public static class ERMapScaffolder
                 VfsPath = ERWorldCreatorConstants.GetCollisionBdtVfsPath(mapId, "f"),
                 Bytes = fBdt
             });
+
+            if (tryReadVfs != null)
+                AppendVanillaSupportFiles(bundle, mapId, tryReadVfs);
         }
 
         return bundle;
+    }
+
+    private static void AppendVanillaSupportFiles(ERWorldBundle bundle, string mapId, Func<string, Memory<byte>?> tryReadVfs)
+    {
+        const string templateMap = "m31_00_00_00";
+        var mapFolder = ERWorldCreatorConstants.GetMapFolderVfsPath(mapId);
+
+        // Intentionally skip copying template .mfr.dcx: m31's MFR frustum bounds sit far from custom origin geometry and cull it.
+        foreach (var tier in new[] { "high", "middle", "low" })
+        {
+            var ivSrc = $"/map/m31/{templateMap}/{templateMap}_{tier}.ivinfobnd.dcx";
+            if (tryReadVfs(ivSrc) is { Length: > 0 } ivRaw)
+            {
+                try
+                {
+                    using var bnd = BND4.Read(ivRaw);
+                    bnd.Compression = ERWorldCreatorConstants.ErDcxType;
+                    foreach (var f in bnd.Files)
+                        f.Name = f.Name.Replace(templateMap, mapId, StringComparison.OrdinalIgnoreCase);
+
+                    bundle.Files.Add(new ERScaffoldedFile
+                    {
+                        VfsPath = $"{mapFolder}/{mapId}_{tier}.ivinfobnd.dcx",
+                        Bytes = bnd.Write()
+                    });
+                }
+                catch
+                {
+                    // Skip if template ivinfobnd cannot be repacked cleanly.
+                }
+            }
+        }
     }
 
     public static ERScaffoldResult ScaffoldIntoProject(MapEditorView view, ERMapScaffoldOptions options)
@@ -924,19 +989,14 @@ public static class ERMapScaffolder
 
     private static void ApplyMapTileAndFullDisplay(MSBE.Part.DisplayDataStruct display, MSBE.Part.TileLoadConfig tileLoad, string mapId)
     {
-        var full = ERWorldCreatorConstants.CreateFullGroupMask();
-        Array.Copy(full, display.DrawGroups, 8);
-        Array.Copy(full, display.DisplayGroups, 8);
-        display.UnkC4 = -1;
+        ERWorldCreatorConstants.ApplyDisplayDataMasks(display);
 
-        if (ERWorldCreatorConstants.TryParseMapId(mapId, out var aa, out var bb, out var cc, out var dd))
-        {
-            // Stored in raw little-endian 0xAABBCCDD order: [dd, cc, bb, aa] ("block, ..., area")
-            tileLoad.MapID[0] = dd;
-            tileLoad.MapID[1] = cc;
-            tileLoad.MapID[2] = bb;
-            tileLoad.MapID[3] = aa;
-        }
+        tileLoad.MapID[0] = 0xFF;
+        tileLoad.MapID[1] = 0xFF;
+        tileLoad.MapID[2] = 0xFF;
+        tileLoad.MapID[3] = 0xFF;
+        tileLoad.TileLoadConfig_Unk0C = -1;
+        tileLoad.CullingHeightBehavior = -1;
     }
 
     private static GPARAM.Vector2Field CreateVector2Field(string key, string name, params (int Id, Vector2 Value)[] values) => new()

@@ -270,16 +270,28 @@ std::vector<std::string> SplitCsvIds(const char* csv)
     return ids;
 }
 
+bool LooksLikeModRoot(const fs::path& dir)
+{
+    if (dir.empty())
+        return false;
+    std::error_code ec;
+    return fs::exists(dir / L"map", ec) || fs::exists(dir / L"regulation.bin", ec);
+}
+
 void LoadIniConfig(const std::wstring& dllDir, MounterConfig& cfg)
 {
     cfg.dllDir = dllDir;
     fs::path iniPath = fs::path(dllDir) / L"ERMapMounter.ini";
-    if (fs::exists(iniPath))
+    std::wstring iniModRoot;
+    bool forceModRoot = false;
+    std::error_code ec;
+
+    if (fs::exists(iniPath, ec))
     {
         wchar_t buf[2048]{};
         GetPrivateProfileStringW(L"Paths", L"ModRoot", L"", buf, 2048, iniPath.c_str());
         if (buf[0])
-            cfg.modRoot = buf;
+            iniModRoot = buf;
 
         GetPrivateProfileStringW(L"Maps", L"ExtraMaps", L"", buf, 2048, iniPath.c_str());
         if (buf[0])
@@ -288,13 +300,51 @@ void LoadIniConfig(const std::wstring& dllDir, MounterConfig& cfg)
         cfg.enableHooks = GetPrivateProfileIntW(L"Options", L"EnableHooks", 1, iniPath.c_str()) != 0;
         cfg.logAllMapLoads = GetPrivateProfileIntW(L"Options", L"LogAllMapLoads", 1, iniPath.c_str()) != 0;
         cfg.autoPatchInPlace = GetPrivateProfileIntW(L"Options", L"AutoPatchInPlace", 0, iniPath.c_str()) != 0;
+        forceModRoot = GetPrivateProfileIntW(L"Options", L"ForceModRoot", 0, iniPath.c_str()) != 0;
+    }
+
+    if (!iniModRoot.empty())
+    {
+        fs::path p(iniModRoot);
+        if (p.is_relative())
+        {
+            fs::path resolved = fs::weakly_canonical(fs::path(dllDir) / p, ec);
+            cfg.modRoot = ec ? (fs::path(dllDir) / p).lexically_normal().wstring() : resolved.wstring();
+        }
+        else
+        {
+            cfg.modRoot = p.wstring();
+        }
+    }
+
+    fs::path localParent = fs::path(dllDir).parent_path();
+    if (!forceModRoot && LooksLikeModRoot(localParent))
+    {
+        fs::path canonLocal = fs::weakly_canonical(localParent, ec);
+        if (ec)
+            canonLocal = localParent.lexically_normal();
+
+        std::error_code ecCfg;
+        fs::path canonCfg = cfg.modRoot.empty() ? fs::path{} : fs::weakly_canonical(fs::path(cfg.modRoot), ecCfg);
+        if (ecCfg && !cfg.modRoot.empty())
+            canonCfg = fs::path(cfg.modRoot).lexically_normal();
+
+        if (cfg.modRoot.empty() || !fs::exists(fs::path(cfg.modRoot), ecCfg) || canonCfg != canonLocal)
+        {
+            if (!cfg.modRoot.empty() && !iniModRoot.empty())
+            {
+                LogLine("[INFO] Using sibling ModRoot beside DLL (" + WideToUtf8(canonLocal.wstring()) +
+                        ") instead of INI ModRoot (" + WideToUtf8(cfg.modRoot) + ")");
+            }
+            cfg.modRoot = canonLocal.wstring();
+        }
     }
 
     if (cfg.modRoot.empty())
     {
         // Try parsing ModEngine2 config_eldenring.toml beside DLL, or <dllDir>\mod, or <dllDir> itself if it has a map folder
         fs::path toml = fs::path(dllDir) / L"config_eldenring.toml";
-        if (fs::exists(toml))
+        if (fs::exists(toml, ec))
         {
             std::ifstream ifs(toml);
             std::string line;
@@ -310,7 +360,7 @@ void LoadIniConfig(const std::wstring& dllDir, MounterConfig& cfg)
                     fs::path p = fs::path(Utf8ToWide(line.substr(q1 + 1, q2 - q1 - 1)));
                     if (p.is_relative())
                         p = fs::path(dllDir) / p;
-                    if (fs::exists(p))
+                    if (fs::exists(p, ec))
                     {
                         cfg.modRoot = p.wstring();
                         break;
@@ -322,9 +372,9 @@ void LoadIniConfig(const std::wstring& dllDir, MounterConfig& cfg)
 
     if (cfg.modRoot.empty())
     {
-        if (fs::exists(fs::path(dllDir) / L"mod"))
+        if (fs::exists(fs::path(dllDir) / L"mod", ec))
             cfg.modRoot = (fs::path(dllDir) / L"mod").wstring();
-        else if (fs::exists(fs::path(dllDir) / L"map"))
+        else if (fs::exists(fs::path(dllDir) / L"map", ec))
             cfg.modRoot = dllDir;
     }
 }
@@ -417,12 +467,26 @@ bool MergeWorldLoadListBytes(
     {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        lines.push_back(line);
 
         auto hashPos = line.find('#');
         std::string before = Trim(hashPos == std::string::npos ? line : line.substr(0, hashPos));
+        constexpr const char* MapStudioLower = "map:/mapstudio/";
+        constexpr const char* MapStudioCanon = "map:/MapStudio/";
+        constexpr size_t PrefixLen = 15;
         if (!before.empty())
+        {
+            std::string lowerBefore = ToLowerAscii(before);
+            if (lowerBefore.rfind(MapStudioLower, 0) == 0 && before.compare(0, PrefixLen, MapStudioCanon) != 0)
+            {
+                size_t firstNonWs = line.find_first_not_of(" \t");
+                if (firstNonWs != std::string::npos && firstNonWs + PrefixLen <= line.size())
+                    line.replace(firstNonWs, PrefixLen, MapStudioCanon);
+                before.replace(0, PrefixLen, MapStudioCanon);
+            }
             existingEntries.insert(ToLowerAscii(before));
+        }
+
+        lines.push_back(line);
     }
 
     for (const auto& mapId : mapIds)
@@ -622,7 +686,8 @@ bool SyncModDirectory(
 
         fs::path src = root / t.rel;
         std::vector<uint8_t> existing;
-        ReadFileBytes(src, existing);
+        if (!ReadFileBytes(src, existing))
+            continue;
 
         std::vector<uint8_t> merged;
         std::string err;

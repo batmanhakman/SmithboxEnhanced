@@ -32,6 +32,17 @@ public sealed class ERCollisionBuildResult
     public ERCollisionValidationReport LoValidation { get; set; }
 }
 
+public sealed class ERScaledCollisionBakeResult
+{
+    public bool Success { get; set; }
+    public int BakedParts { get; set; }
+    public int ClonedSharedModels { get; set; }
+    public List<string> BakedFileNames { get; } = new();
+    public List<string> Warnings { get; } = new();
+    public List<ERCollisionValidationReport> ValidationReports { get; } = new();
+    public string Error { get; set; }
+}
+
 /// <summary>
 /// Elden Ring geometry extractor, standalone Havok 2018 (hknp / TAG0) collision builder,
 /// .geomhkxbnd.dcx asset collision packer, and MSBE Collision registration pipeline (M1.6, M1.7, M1.8).
@@ -247,7 +258,7 @@ public static class ERHavokCollisionBuilder
         binder.Files.Add(new BinderFile(
             Binder.FileFlags.Flag1,
             300,
-            $@"N:\GR\data\Asset\Environment\geometry\{group}\{upper}\hkx\{upper}_{suffix}.hkx",
+            $@"N:\GR\data\INTERROOT_win64\asset\aeg\{group}\{upper}\hkx_{suffix.ToUpperInvariant()}\{upper}_{suffix.ToUpperInvariant()}.hkx",
             rawHkx)
         {
             CompressionType = DCX.Type.None
@@ -275,8 +286,13 @@ public static class ERHavokCollisionBuilder
             Position = position,
             Rotation = rotation,
             Scale = Vector3.One,
+            MapStudioLayer = uint.MaxValue,
             EntityID = 0,
-            InstanceID = 0,
+            InstanceID = -1,
+            isUsePartsDrawParamID = 0,
+            PartsDrawParamID = 0,
+            IsDirLightShadowSrc = 1,
+            IsShadowDest = 1,
             UnkE3C = -1,
             HitFilterID = hitFilterId,
             OutdoorIndoorType = 255,
@@ -288,28 +304,20 @@ public static class ERHavokCollisionBuilder
             LegacyPlayRegionID = -1,
             OpenChrActivateThreshold = -1,
             DisplayDataStruct = new MSBE.Part.DisplayDataStruct { UnkC4 = -1 },
-            DisplayGroupStruct = new MSBE.Part.DisplayGroupStruct(),
-            GparamConfigStruct = new MSBE.Part.GparamConfigStruct(),
+            DisplayGroupStruct = new MSBE.Part.DisplayGroupStruct { Condition = 1, Unk26 = -1 },
+            GparamConfigStruct = new MSBE.Part.GparamConfigStruct { LightSetID = -1, FogParamID = -1 },
             SceneGparamConfigStruct = new MSBE.Part.SceneGparamConfigStruct(),
             UnkStruct8 = new MSBE.Part.UnkStruct8(),
-            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 },
+            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 },
             UnkStruct11 = new MSBE.Part.UnkStruct11()
         };
 
-        var drawMask = customDrawGroups ?? ERWorldCreatorConstants.CreateFullGroupMask();
-        var dispMask = customDispGroups ?? ERWorldCreatorConstants.CreateFullGroupMask();
+        ERWorldCreatorConstants.ApplyDisplayDataMasks(part.DisplayDataStruct, customDispGroups, customDrawGroups);
 
-        Array.Copy(dispMask, part.DisplayDataStruct.DisplayGroups, Math.Min(dispMask.Length, 8));
-        Array.Copy(drawMask, part.DisplayDataStruct.DrawGroups, Math.Min(drawMask.Length, 8));
-        Array.Copy(dispMask, part.DisplayGroupStruct.DispGroups, Math.Min(dispMask.Length, 8));
-
-        if (ERWorldCreatorConstants.TryParseMapId(mapId, out var aa, out var bb, out var cc, out var dd))
-        {
-            part.TileLoadConfig.MapID[0] = dd;
-            part.TileLoadConfig.MapID[1] = cc;
-            part.TileLoadConfig.MapID[2] = bb;
-            part.TileLoadConfig.MapID[3] = aa;
-        }
+        part.TileLoadConfig.MapID[0] = 0xFF;
+        part.TileLoadConfig.MapID[1] = 0xFF;
+        part.TileLoadConfig.MapID[2] = 0xFF;
+        part.TileLoadConfig.MapID[3] = 0xFF;
 
         return part;
     }
@@ -465,23 +473,7 @@ public static class ERHavokCollisionBuilder
             if (buildHi) RegisterCollisionBinderLocatorEntry(project, ERWorldCreatorConstants.GetCollisionBhdVfsPath(map.Name, "h"), $"h{map.Name.Substring(1)}");
             if (buildLo) RegisterCollisionBinderLocatorEntry(project, ERWorldCreatorConstants.GetCollisionBhdVfsPath(map.Name, "l"), $"l{map.Name.Substring(1)}");
 
-            var assetMapId = PathBuilder.GetAssetMapID(project, map.Name);
-            var assetName = ModelLocator.MapModelNameToAssetName(project, assetMapId, colModelName);
-            foreach (var visibleType in bank.GetVisibleCollisionTypes())
-            {
-                var colAsset = ModelLocator.GetMapCollisionModel(project, assetMapId, assetName, false, visibleType);
-                if (colAsset.IsValid())
-                {
-                    ResourceManager.DefaultPool.LoadAsset<HavokCollisionResource>(project, colAsset, new LoadOptions
-                    {
-                        JobName = LOC.Get("MAP_ResourceManager_Collision_Models"),
-                        Types = ResourceType.CollisionHKX,
-                        AccessLevel = AccessLevel.AccessGPUOptimizedOnly,
-                        OnlyNames = [colAsset.Name],
-                        Reload = true
-                    });
-                }
-            }
+            ReloadCollisionModelInViewport(project, bank, map.Name, colModelName);
 
             if (registerInMsb)
             {
@@ -634,5 +626,386 @@ public static class ERHavokCollisionBuilder
         {
             project.Locator.HavokCollisionFiles.Entries.Add(entry);
         }
+    }
+
+    public static bool HasNonUnitScale(Vector3 scale, float tolerance = 0.001f)
+    {
+        return MathF.Abs(scale.X - 1f) > tolerance
+            || MathF.Abs(scale.Y - 1f) > tolerance
+            || MathF.Abs(scale.Z - 1f) > tolerance;
+    }
+
+    public static int CountScaledCollisionsForMap(MapContainer map)
+    {
+        if (map == null)
+            return 0;
+
+        int count = 0;
+        foreach (var obj in map.Objects)
+        {
+            if (obj.WrappedObject is MSBE.Part.Collision col && HasNonUnitScale(GetEntityScale(obj, col)))
+                count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Extracts triangle geometry from an existing Havok collision document, applies <paramref name="scale"/>
+    /// to every vertex (reversing triangle winding if the scale determinant is negative and filtering degenerates),
+    /// and rebuilds a standalone Havok 2018 (hknp / TAG0) document so Elden Ring honors the scaled bounds.
+    /// </summary>
+    public static HavokDocument ScaleHavokCollisionDocument(
+        HavokDocument sourceDoc,
+        Vector3 scale,
+        string bodyName = "",
+        uint defaultMaterialId = ERWorldCreatorConstants.DefaultWalkableMaterialId,
+        HavokCompendium compendium = null)
+    {
+        ArgumentNullException.ThrowIfNull(sourceDoc);
+
+        var submeshes = CollisionGeometry.Submeshes(sourceDoc.Objects);
+        if (submeshes.Count == 0)
+            throw new InvalidOperationException("Source Havok document contains no extractable collision geometry.");
+
+        var resolvedBodyName = bodyName;
+        if (string.IsNullOrEmpty(resolvedBodyName))
+        {
+            resolvedBodyName = sourceDoc.Objects
+                .OfType<hknpPhysicsSceneData>()
+                .FirstOrDefault()?.m_systemDatas?.FirstOrDefault()?
+                .m_bodyCinfos?.FirstOrDefault()?.m_name ?? "";
+        }
+
+        bool flipWinding = (scale.X * scale.Y * scale.Z) < 0f;
+        var vertices = new List<Vector3>();
+        var indices = new List<int>();
+        var triangleMaterials = new List<uint>();
+
+        foreach (var meshVerts in submeshes)
+        {
+            int triVertCount = meshVerts.Count - (meshVerts.Count % 3);
+            for (int i = 0; i < triVertCount; i += 3)
+            {
+                var a = meshVerts[i] * scale;
+                var b = meshVerts[i + 1] * scale;
+                var c = meshVerts[i + 2] * scale;
+
+                if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c))
+                    continue;
+
+                var ab = b - a;
+                var ac = c - a;
+                if (Vector3.Cross(ab, ac).LengthSquared() < 1e-10f)
+                    continue;
+
+                int baseIdx = vertices.Count;
+                vertices.Add(a);
+                if (flipWinding)
+                {
+                    vertices.Add(c);
+                    vertices.Add(b);
+                }
+                else
+                {
+                    vertices.Add(b);
+                    vertices.Add(c);
+                }
+
+                indices.Add(baseIdx);
+                indices.Add(baseIdx + 1);
+                indices.Add(baseIdx + 2);
+                triangleMaterials.Add(defaultMaterialId);
+            }
+        }
+
+        if (indices.Count == 0)
+            throw new InvalidOperationException($"Scaling collision by {scale} left zero valid non-degenerate triangles.");
+
+        return BuildStandaloneErDocument(
+            vertices,
+            indices,
+            triangleMaterials,
+            resolvedBodyName,
+            defaultMaterialId,
+            compendium);
+    }
+
+    /// <summary>
+    /// Bakes any non-unit <see cref="MSBE.Part.Collision.Scale"/> on parts in <paramref name="map"/> directly
+    /// into their high-res (<c>h*</c>) and low-res (<c>l*</c>) Havok collision meshes and resets <c>Scale</c> to
+    /// <see cref="Vector3.One"/>. Parts sharing a collision model automatically clone into a newly allocated model ID.
+    /// </summary>
+    public static ERScaledCollisionBakeResult BakeScaledCollisionsForMap(MapEditorView view, MapContainer map)
+    {
+        var result = new ERScaledCollisionBakeResult();
+
+        if (view?.Project == null || map == null)
+        {
+            result.Error = "No active Elden Ring project or map loaded.";
+            return result;
+        }
+
+        var project = view.Project;
+        if (project.Descriptor.ProjectType is not ProjectType.ER)
+        {
+            result.Error = "Scaled collision baking only supports Elden Ring projects.";
+            return result;
+        }
+
+        var bank = view.HavokCollisionBank;
+        if (bank == null)
+        {
+            result.Error = "HavokCollisionBank is not available.";
+            return result;
+        }
+
+        var modelUsageCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var scaledTargets = new List<(Entity Entity, MSBE.Part.Collision Part, Vector3 Scale, string ModelName)>();
+
+        foreach (var obj in map.Objects)
+        {
+            if (obj.WrappedObject is not MSBE.Part.Collision col)
+                continue;
+
+            var modelName = !string.IsNullOrWhiteSpace(col.ModelName) ? col.ModelName.Trim() : obj.ModelName?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(modelName))
+                modelUsageCounts[modelName] = modelUsageCounts.GetValueOrDefault(modelName) + 1;
+
+            var scale = GetEntityScale(obj, col);
+            if (HasNonUnitScale(scale))
+                scaledTargets.Add((obj, col, scale, modelName));
+        }
+
+        if (scaledTargets.Count == 0)
+        {
+            result.Success = true;
+            return result;
+        }
+
+        if (!ERWorldCreatorConstants.TryParseMapId(map.Name, out _, out _, out _, out _))
+        {
+            result.Error = $"Map '{map.Name}' does not match Elden Ring map ID format (mXX_XX_XX_XX).";
+            return result;
+        }
+
+        var mapSuffix = map.Name.Substring(1);
+        var writtenTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bakedModelsInPlace = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var modifiedColModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (entity, col, scale, origModelName) in scaledTargets)
+        {
+            if (!TryExtractCollisionId6(origModelName, out var origId6))
+            {
+                result.Warnings.Add($"Skipped collision part '{col.Name}': unrecognized model name '{origModelName}'.");
+                continue;
+            }
+
+            bool needsNewModel = modelUsageCounts.GetValueOrDefault(origModelName) > 1
+                              || bakedModelsInPlace.Contains(origModelName);
+
+            string targetId6 = needsNewModel
+                ? NormalizeOrAllocateCollisionId6(view, map, null)
+                : origId6;
+
+            if (!needsNewModel)
+                bakedModelsInPlace.Add(origModelName);
+            else
+                result.ClonedSharedModels++;
+
+            string targetColModel = $"h{targetId6}";
+            bool anyTypeBaked = false;
+            bool hadValidationFailure = false;
+
+            foreach (var type in new[] { "h", "l" })
+            {
+                var srcFile = $"{type}{mapSuffix}_{origId6}.hkx.dcx";
+                var srcDoc = bank.GetMapDocument(srcFile)
+                          ?? ReadMapCollisionDocumentFromVfs(project, map.Name, type, srcFile);
+                if (srcDoc == null)
+                    continue;
+
+                var targetFile = $"{type}{mapSuffix}_{targetId6}.hkx.dcx";
+                var targetBodyName = $"{type}{targetId6}";
+
+                try
+                {
+                    var scaledDoc = ScaleHavokCollisionDocument(srcDoc, scale, targetBodyName);
+                    var submeshTris = CollisionGeometry.Submeshes(scaledDoc.Objects).Sum(m => m.Count / 3);
+                    var report = ERHavokCollisionValidator.ValidateDocument(scaledDoc, targetFile, submeshTris);
+                    result.ValidationReports.Add(report);
+
+                    if (!report.IsValid)
+                    {
+                        result.Warnings.Add($"Validation failed for scaled collision '{targetFile}': {string.Join("; ", report.Errors)}");
+                        hadValidationFailure = true;
+                        break;
+                    }
+
+                    bank.AddMapCollision(map.Name, type, targetFile, scaledDoc);
+                    result.BakedFileNames.Add(targetFile);
+                    writtenTypes.Add(type);
+                    anyTypeBaked = true;
+                }
+                catch (Exception ex)
+                {
+                    result.Warnings.Add($"Failed scaling '{srcFile}' for part '{col.Name}': {ex.Message}");
+                    hadValidationFailure = true;
+                    break;
+                }
+            }
+
+            if (hadValidationFailure || !anyTypeBaked)
+            {
+                if (!hadValidationFailure)
+                    result.Warnings.Add($"Skipped collision part '{col.Name}': no h*/l* Havok document found for '{origModelName}'.");
+                continue;
+            }
+
+            if (needsNewModel)
+            {
+                col.ModelName = targetColModel;
+                entity.ModelName = targetColModel;
+                if (entity is MsbEntity msbEnt)
+                    msbEnt.AssignDrawable();
+            }
+
+            col.Scale = Vector3.One;
+            entity.SetPropertyValue("Scale", Vector3.One);
+            entity.UpdateRenderModel();
+            modifiedColModels.Add(targetColModel);
+            map.HasUnsavedChanges = true;
+            result.BakedParts++;
+        }
+
+        if (writtenTypes.Count > 0)
+        {
+            bool saved = true;
+            foreach (var type in writtenTypes)
+            {
+                if (!bank.SaveMapCollision(map.Name, type))
+                    saved = false;
+                else
+                    RegisterCollisionBinderLocatorEntry(project, ERWorldCreatorConstants.GetCollisionBhdVfsPath(map.Name, type), $"{type}{mapSuffix}");
+            }
+
+            if (!saved)
+            {
+                result.Error = $"Baked {result.BakedParts} collision part(s), but saving BXF4 collision binder(s) failed.";
+                return result;
+            }
+
+            foreach (var colModel in modifiedColModels)
+                ReloadCollisionModelInViewport(project, bank, map.Name, colModel);
+
+            view.CollisionEditorTool?.OnCollisionCreated();
+        }
+
+        result.Success = result.BakedParts > 0 || result.Warnings.Count == 0;
+        if (!result.Success && string.IsNullOrEmpty(result.Error))
+            result.Error = string.Join(" | ", result.Warnings);
+
+        return result;
+    }
+
+    private static void ReloadCollisionModelInViewport(
+        ProjectEntry project,
+        HavokCollisionBank bank,
+        string mapName,
+        string colModelName)
+    {
+        var assetMapId = PathBuilder.GetAssetMapID(project, mapName);
+        var assetName = ModelLocator.MapModelNameToAssetName(project, assetMapId, colModelName);
+        foreach (var visibleType in bank.GetVisibleCollisionTypes())
+        {
+            var colAsset = ModelLocator.GetMapCollisionModel(project, assetMapId, assetName, false, visibleType);
+            if (colAsset.IsValid())
+            {
+                ResourceManager.DefaultPool.LoadAsset<HavokCollisionResource>(project, colAsset, new LoadOptions
+                {
+                    JobName = LOC.Get("MAP_ResourceManager_Collision_Models"),
+                    Types = ResourceType.CollisionHKX,
+                    AccessLevel = AccessLevel.AccessGPUOptimizedOnly,
+                    OnlyNames = [colAsset.Name],
+                    Reload = true
+                });
+            }
+        }
+    }
+
+    private static Vector3 GetEntityScale(Entity entity, MSBE.Part.Collision col)
+    {
+        return entity.GetPropertyValue("Scale") is Vector3 s ? s : col.Scale;
+    }
+
+    private static bool TryExtractCollisionId6(string modelName, out string id6)
+    {
+        id6 = "";
+        if (string.IsNullOrWhiteSpace(modelName))
+            return false;
+
+        var trimmed = modelName.Trim();
+        var digits = new string(trimmed.Where(char.IsDigit).ToArray());
+        if (digits.Length < 6)
+            return false;
+
+        id6 = digits.Substring(digits.Length - 6);
+        return true;
+    }
+
+    private static HavokDocument ReadMapCollisionDocumentFromVfs(
+        ProjectEntry project,
+        string mapId,
+        string type,
+        string leafFileName)
+    {
+        var bhdPath = ERWorldCreatorConstants.GetCollisionBhdVfsPath(mapId, type);
+        var bdtPath = ERWorldCreatorConstants.GetCollisionBdtVfsPath(mapId, type);
+
+        byte[] ReadVfs(string path)
+        {
+            if (project.VFS.ProjectFS.FileExists(path))
+                return project.VFS.ProjectFS.ReadFile(path)?.ToArray();
+            if (project.VFS.FS.FileExists(path))
+                return project.VFS.FS.ReadFile(path)?.ToArray();
+            return null;
+        }
+
+        var bhdBytes = ReadVfs(bhdPath);
+        var bdtBytes = ReadVfs(bdtPath);
+        if (bhdBytes == null || bdtBytes == null)
+            return null;
+
+        try
+        {
+            using var reader = new BXF4Reader((Memory<byte>)bhdBytes, (Memory<byte>)bdtBytes);
+            var targetFile = reader.Files.FirstOrDefault(f =>
+                string.Equals(f.Name?.Split('\\', '/').LastOrDefault(), leafFileName, StringComparison.OrdinalIgnoreCase));
+            if (targetFile == null)
+                return null;
+
+            HavokCompendium compendium = null;
+            var compFile = reader.Files.FirstOrDefault(f =>
+                f.Name != null && f.Name.EndsWith(".compendium.dcx", StringComparison.OrdinalIgnoreCase));
+            if (compFile != null)
+            {
+                var compBytes = DCX.Decompress(reader.ReadFile(compFile));
+                compendium = HavokFile.ReadCompendium(compBytes.ToArray(), HavokProfile.ER);
+            }
+
+            var hkxBytes = DCX.Decompress(reader.ReadFile(targetFile));
+            return HavokFile.Read(hkxBytes.ToArray(), HavokProfile.ER, compendium);
+        }
+        catch (Exception ex)
+        {
+            Smithbox.LogError(typeof(ERHavokCollisionBuilder), $"Fallback VFS read failed for '{leafFileName}': {ex.Message}", ex);
+            return null;
+        }
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
     }
 }

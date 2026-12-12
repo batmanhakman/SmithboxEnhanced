@@ -101,7 +101,7 @@ public static class CharacterComposition
     /// </summary>
     public static bool IsAppearanceProperty(string propertyName)
     {
-        return propertyName is "CharaInitID" or "CharaInitParamId";
+        return propertyName is "CharaInitID" or "CharaInitParamId" or "NPCParamID" or "NpcParamId";
     }
 
     /// <summary>

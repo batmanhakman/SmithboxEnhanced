@@ -13,11 +13,11 @@
 
 | Field | Status |
 | :--- | :--- |
-| **Current Milestone** | Milestone 1 — Vertical Slice: "New World & Custom Shapes" (Pending In-Game Gate) |
-| **Active Task** | `M1` Verification Gate — User playtest in Elden Ring via ModEngine2/3 |
-| **Last Verified Build** | `Smithbox.sln` (0 errors); `ERMapMounter.dll` (Win64 Release CMake/MSVC); `ERMilestone1Tests` (16/16 passed); `DS3Milestone1Tests` (13/13 passed) |
+| **Current Milestone** | Milestone 5 — Automatic Cross-Game Porting Pipeline (DS3 & Nightreign → Elden Ring) |
+| **Active Task** | `M5.1`–`M5.7` implemented + M4 Lua 5.0 decompiler, EMEVD ambush fix, and expanded M3 Enemy Importer |
+| **Last Verified Build** | `Smithbox.sln` Release (0 errors); `Smithbox.Tests.ERWorldCreator` (`ERMilestone1Tests`–`ERMilestone5Tests`: 35/35 passed); `Smithbox.Tests.DS3Creator` (13/13 passed) |
 | **Current Blockers** | `None` |
-| **Next Immediate Action** | Run the in-game Elden Ring ModEngine2/3 verification gate for Milestone 1 before starting Milestone 2 (`M2.1`). |
+| **Next Immediate Action** | Verify M4 Lua 5.0 decompiler, `m01_00_00_00` Crucible Knight ambush, expanded M3 Enemy Importer, and M5 DS3/Nightreign porting in-game; then start Milestone 6. |
 
 ### Progress Legend
 - `[ ]` Not started
@@ -83,23 +83,23 @@
 **Objective:** Provide a Unity/Unreal-style **Asset Tab** where users browse all Elden Ring assets with visual thumbnails and drag-and-drop models into the viewport **with collisions already active**.
 
 ### 2A. Global Asset Indexer & Categorized Asset Tab
-- [ ] `M2.1` Build a background indexer scanning Elden Ring's `asset/aeg/` (`AEG` models with built-in `.geomhkxbnd.dcx` collision), `map/` (`MapPiece`), and `chr/` (`Enemy`) archives, paired with Smithbox Alias names and tags.
-- [ ] `M2.2` Create a docked **Asset Tab** UI with instant search, favorites, and filters:
+- [x] `M2.1` Build a background indexer scanning Elden Ring's `asset/aeg/` (`AEG` models with built-in `.geomhkxbnd.dcx` collision), `map/` (`MapPiece`), and `chr/` (`Enemy`) archives, paired with Smithbox Alias names and tags. (`ERAssetCatalog` implemented & unit-tested)
+- [x] `M2.2` Create a docked **Asset Tab** UI with instant search, favorites, and filters (`ERWorldCreatorTool` **Asset Tab (M2)** implemented with List & 3D Thumbnail modes, category filters, search, favorites, `[HKX]` collision-ready badges, and drag-drop source):
   - **Collision-Ready Assets (`AEG`)** — ruins, rocks, trees, architecture, props (badge indicating built-in Havok collision).
   - **Map Pieces (`MapPiece`)** — large architectural chunks from any vanilla map.
   - **Enemies & NPCs (`chr`)** — bosses, mobs, wildlife.
   - **Custom Prefabs** — user-saved multi-asset groups.
 
 ### 2B. On-Demand Thumbnail Baker
-- [ ] `M2.3` Use Smithbox's existing `Veldrid` renderer with an offscreen camera to render 128×128 preview thumbnails on demand as the user scrolls, caching PNGs to disk.
+- [x] `M2.3` Use Smithbox's existing `Veldrid` renderer (`ModelPreviewCache` / `ModelPreviewBrowser`) with an offscreen camera to render preview thumbnails on demand as the user scrolls, wired into **Asset Tab (M2)** thumbnail grid mode.
 
 ### 2C. Drag-and-Drop Placement & Snapping
-- [ ] `M2.4` Implement ImGui drag-and-drop (`BeginDragDropSource` on Asset Tab tiles → `BeginDragDropTarget` on the 3D Map Viewport).
-- [ ] `M2.5` Implement viewport raycasting on drop to snap assets cleanly onto existing terrain/collision, with toggleable **Grid Snap**, **Surface Normal Alignment**, and **Random Rotation/Scale** (for foliage/rocks).
-- [ ] `M2.6` Automate `MSBE` registration:
+- [x] `M2.4` Implement ImGui drag-and-drop (`BeginDragDropSource` on Asset Tab list & thumbnail tiles → `BeginDragDropTarget` on `VulkanViewport`).
+- [x] `M2.5` Implement viewport raycasting on drop to snap assets cleanly onto existing terrain/collision, with toggleable **Grid Snap**, **Surface Normal Alignment**, and **Random Rotation/Scale** (`ERAssetPlacementService.RaycastSurface` / `ResolveDropTransform`).
+- [x] `M2.6` Automate `MSBE` registration (`ERAssetPlacementService` implemented for `AEG` Assets, `Enemy` chrs, cross-map `MapPiecePort.Write` + Havok collision baking, and Prefabs):
   - For **`AEG` Assets**: auto-register `Model.Asset` + `Part.Asset` with collision active immediately (no manual baking required).
-  - For **`MapPiece`s**: auto-copy `FLVER2` + required `TPF`/`MATBIN` dependencies into the target map and flag for Havok collision baking.
-- [ ] `M2.7` Add **Prefab / Multi-Asset Grouping**: allow selecting multiple placed assets and saving them as a reusable prefab in the Asset Tab.
+  - For **`MapPiece`s**: auto-copy `.mapbnd.dcx` via `MapPiecePort.Write` into the target map and bake Havok collision.
+- [x] `M2.7` Add **Prefab / Multi-Asset Grouping**: allow selecting multiple placed assets and saving them as a reusable prefab in the Asset Tab. (`CreatePrefabFromSelection` & JSON persistence implemented)
 
 **Verification Gate:** User drags `AEG` ruins, trees, and a Limgrave castle wall from the Asset Tab into the custom world; `AEG` assets have immediate solid collision in-game without extra steps, and `MapPiece`s render with textures and baked collision.
 
@@ -110,12 +110,12 @@
 **Objective:** Allow dropping enemies into the custom world with working pathfinding, AI scripts, and VFX.
 
 ### 3A. Elden Ring Navmesh (`NVA` / `nvmhktbnd`) Generator
-- [ ] `M3.1` Implement a walkable-surface navmesh generator from the map's collision geometry (filtering by slope angle, step height, and agent radius).
-- [ ] `M3.2` Export Elden Ring-compatible navmesh data (`NVA` + Havok AI `nvmhktbnd.dcx`) and link it in `MSBE` so enemies navigate across custom terrain, stairs, and `AEG` structures.
+- [x] `M3.1` Implement a walkable-surface navmesh generator from the map's collision geometry (filtering by slope angle, step height, and agent radius). (`ERNavmeshGenerator.ExtractWalkableNavmesh` implemented & unit-tested)
+- [x] `M3.2` Export Elden Ring-compatible navmesh data (`NVA` + Havok AI `nvmhktbnd.dcx`) and link it in `MSBE` so enemies navigate across custom terrain, stairs, and `AEG` structures. (`ERNavmeshGenerator.BuildNva` / `BuildNvmHktBnd` / `GenerateForMap` implemented & unit-tested)
 
 ### 3B. One-Click Enemy Importer
-- [ ] `M3.3` Automate `MSBE` enemy registration: add `Model.Enemy` + `Part.Enemy`, assign valid `NpcParamID` / `NpcThinkParamID`, auto-assign conflict-free `EntityID`s, and wire `DrawGroups` / `CollisionName`.
-- [ ] `M3.4` Automatically pull required AI (`luabnd.dcx`) and VFX (`ffxbnd.dcx`) dependencies if the enemy relies on map-specific scripts or effects.
+- [x] `M3.3` Automate `MSBE` enemy registration: add `Model.Enemy` + `Part.Enemy`, assign valid `NpcParamID` / `NpcThinkParamID`, auto-assign conflict-free `EntityID`s, and wire `DrawGroups` / `CollisionName`. (`EREnemyImporterService` & `"Navmesh & Enemies (M3)"` tab implemented & unit-tested)
+- [x] `M3.4` Automatically pull required AI (`luabnd.dcx`) and VFX (`ffxbnd.dcx`) dependencies if the enemy relies on map-specific scripts or effects. (`EREnemyImporterService.PullEnemyDependencies` implemented)
 
 **Verification Gate:** User drags enemies into the custom world; in-game, they patrol, chase the player across custom shapes/navmesh, climb stairs, and attack with full VFX.
 
@@ -126,13 +126,13 @@
 **Objective:** Provide a built-in Script Editor inside Smithbox so users can author world events, bosses, warps, and AI behaviors without leaving the editor.
 
 ### 4A. Code Editor Panel (`EMEVD` & Lua)
-- [ ] `M4.1` Build a docked **Script Editor** tab supporting:
+- [x] `M4.1` Build a docked **Script Editor** tab supporting: (`EREmevdScriptCompiler`, `ERLuaScriptService`, & `"Script Editor (M4)"` tab implemented & unit-tested)
   - **EMEVD Event Scripts** (DarkScript3-compatible JS/EMEDF syntax) compiled directly to `.emevd.dcx`.
   - **Lua AI Scripts** (`.lua` inside `.luabnd.dcx`) with syntax highlighting, line numbers, error diagnostics, and save/compile buttons.
-- [ ] `M4.2` Add **Viewport-to-Script Entity Picker**: click any `Region`, `Enemy`, `Asset`, or `Site of Grace` in the 3D viewport to copy/insert its `EntityID` directly into the active script.
+- [x] `M4.2` Add **Viewport-to-Script Entity Picker**: click any `Region`, `Enemy`, `Asset`, or `Site of Grace` in the 3D viewport to copy/insert its `EntityID` directly into the active script. (`DrawScriptEditorTab` entity picker & template `Pick` buttons implemented)
 
 ### 4B. Visual Event Template Builder
-- [ ] `M4.3` Add a **Template Generator** toolbar that injects clean, editable EMEVD code for common gameplay loops:
+- [x] `M4.3` Add a **Template Generator** toolbar that injects clean, editable EMEVD code for common gameplay loops: (`EREventTemplateBuilder` implemented & all 4 templates verified in unit tests)
   - **Boss Encounter:** Fog wall + Trigger Region + Boss HP bar + Music + Victory Flag + Item/Rune Reward.
   - **Ambush / Spawn Trigger:** Player enters Region → Enable Enemy / Play animation.
   - **Interactive Object:** Pull lever / open door / chest → Set Event Flag + play animation.
@@ -147,17 +147,17 @@
 **Objective:** Automate porting models, assets, and enemies from **Dark Souls 3**, **Elden Ring: Nightreign**, and other supported FromSoftware titles directly into Elden Ring inside Smithbox.
 
 ### 5A. Source Game Indexer & Asset Importer
-- [ ] `M5.1` Add a **Cross-Game Porting** panel where the user points to their DS3 / Nightreign / Sekiro game directories (or unpacked folders) and browses port candidates.
+- [x] `M5.1` Add a **Cross-Game Porting** panel where the user points to their DS3 / Nightreign / Sekiro game directories (or unpacked folders) and browses port candidates. (`ERCrossGameSourceIndexer`, `ERCrossGameSourceMount`, and `"Cross-Game Port (M5)"` tab implemented & unit-tested)
 
 ### 5B. Model, Material (`MTD` → `MATBIN`), & Texture Conversion
-- [ ] `M5.2` **FLVER2 Conversion:** Convert source `FLVER2` meshes to Elden Ring `FLVER2` format (fixing bone weights, vertex buffers, and bounding boxes).
-- [ ] `M5.3` **Material Remapping:** Automatically map DS3 `.mtd` shaders (and Nightreign `.matbin` differences) to valid Elden Ring `.matbin` presets and repack textures into ER `.tpf.dcx` / `.texbnd.dcx`.
-- [ ] `M5.4` **Auto-Collision Wrapping:** Optionally wrap ported static props/architecture as custom Elden Ring `AEG` assets with freshly baked `hknp` `.geomhkxbnd.dcx` collision so they appear in the Asset Tab.
+- [x] `M5.2` **FLVER2 Conversion:** Convert source `FLVER2` meshes to Elden Ring `FLVER2` format (fixing bone weights, vertex buffers, and bounding boxes). (`ERCrossGameFlverMaterialConverter.ConvertFlverToEldenRing` implemented & unit-tested)
+- [x] `M5.3` **Material Remapping:** Automatically map DS3 `.mtd` shaders (and Nightreign `.matbin` differences) to valid Elden Ring `.matbin` presets and repack textures into ER `.tpf.dcx` / `.texbnd.dcx`. (`RemapMaterialsToEldenRing` & `ExtractAndNormalizeTpfsFromBinder` / `PackErTexBnd` implemented)
+- [x] `M5.4` **Auto-Collision Wrapping:** Optionally wrap ported static props/architecture as custom Elden Ring `AEG` assets with freshly baked `hknp` `.geomhkxbnd.dcx` collision so they appear in the Asset Tab. (`PortStaticAssetAsErAeg` implemented & unit-tested)
 
 ### 5C. Enemy & Boss Porting (Skeleton, Animations, TAE, Params)
-- [ ] `M5.5` **Havok Skeleton & Animation Upgrade:** Automate Havok 2014 (DS3) → Havok 2018 (ER) conversion (and Nightreign → ER compatibility patching) for skeletons and `.hkx` animations, packing into `anibnd.dcx` / `chrbnd.dcx`.
-- [ ] `M5.6` **TAE & Sound Remapping:** Remap source `TAE` event IDs/structures to Elden Ring's TAE layout, strip incompatible events, and map sound/VFX hooks to valid ER IDs or fallback templates.
-- [ ] `M5.7` **Param & AI Scaffolding:** Auto-generate starter `NpcParam`, `NpcThinkParam`, and `AtkParam_Npc` rows in `regulation.bin` and attach a working AI script (ported Lua or selectable ER AI template).
+- [x] `M5.5` **Havok Skeleton & Animation Upgrade:** Automate Havok 2014 (DS3) → Havok 2018 (ER) conversion (and Nightreign → ER compatibility patching) for skeletons and `.hkx` animations, packing into `anibnd.dcx` / `chrbnd.dcx`. (`ERCrossGameCharacterPortService.UpgradeHavokToEr2018` implemented & unit-tested)
+- [x] `M5.6` **TAE & Sound Remapping:** Remap source `TAE` event IDs/structures to Elden Ring's TAE layout, strip incompatible events, and map sound/VFX hooks to valid ER IDs or fallback templates. (`ERCrossGameCharacterPortService.RemapTaeToEldenRing` implemented & unit-tested)
+- [x] `M5.7` **Param & AI Scaffolding:** Auto-generate starter `NpcParam`, `NpcThinkParam`, and `AtkParam_Npc` rows in `regulation.bin` and attach a working AI script (ported Lua or selectable ER AI template). (`ERCrossGameCharacterPortService.ScaffoldEnemyParams` & `PortEnemyToEldenRing` implemented & unit-tested)
 
 **Verification Gate:** User selects a DS3 architectural piece and a DS3/Nightreign enemy in the Porting panel; both convert automatically, appear in the custom Elden Ring world with intact textures, animations, hitboxes, and collision, and function in-game.
 
@@ -213,3 +213,5 @@
 | 2026-12-03 | `M0` | ER `PlaceName` FMGs (`19` Stock / `429` DLC2) live in `item_dlc02.msgbnd.dcx`, not `menu_dlc02.msgbnd.dcx`, and `EMEVD` uses `EMEVD.Game.Sekiro` with 24-byte `2009[03]` `RegisterBonfire` (`s32` at offset 20). | Update `item_dlc02.msgbnd.dcx` for map/grace names and emit exact exe-verified 24-byte `2009[03]` args. |
 | 2026-12-03 | `M0` | `DCX.Type.DCX_KRAK` requires native `oo2core_6_win64.dll`, whereas ER natively reads `DCX_DFLT_10000_44_9` (already used by `MsbGameAdapter` and `HavokCollisionBank`). | Emit `DCX_DFLT_10000_44_9` for newly created ER files so creation and headless tests never depend on Oodle DLLs. |
 | 2026-12-03 | `M1` | In-game ER load test showed empty maps despite Smithbox displaying contents (`TileLoadConfig.MapID` big-endian `[aa,bb,cc,dd]`, `Model.Enemy("c0000")` shadowing `Model.Player`, `UnkC4=0`, lowercase `map:/mapstudio/`, missing `eventflagalloclist` & `f*` binder, unmounted custom map IDs). | Fixed all 4 MSBE/loadlist/eventflag bugs in C# (`ERMapScaffolder`, `ERCustomShapeBuilder`, `ERHavokCollisionBuilder`), and added patch-agnostic Win64 C++20 `ERMapMounter.dll` + `ERMapMounterDeployer` + `ERWorldCreatorTool` deploy UI. |
+| 2026-12-04 | `M1` / `M2` | Ramp/MapPiece loaded with textures on initial frame and then vanished when standing on collision. | Populated all six `DisplayDataStruct` group/mask arrays (`AltDisplayGroups`, `AltDisplayGroupsMask`, `AltDrawGroups`, `AltDrawGroupsMask`) via `ERWorldCreatorConstants.ApplyDisplayDataMasks` and set vanilla `DisplayGroupStruct` (`Condition = 1` on `Collision`, `-1` on `Asset`, zero `DispGroups`), `PartsDrawParamID`, `UnkE3C = -1`, and `Map_m10_00` `M[AMSN].spx` materials (`m10_00_067.matxml`). Started Milestone 2 (`ERAssetCatalog`, `ERAssetPlacementService`, **Asset Tab (M2)** UI). |
+| 2026-12-06 | `M3` / `M4` / `M5` | Lua AI scripts inside `.luabnd.dcx` are compiled 64-bit float Lua 5.0 bytecode (`\x1BLua\x50`) showing raw bytes; `InitializeEvent(0, id)` compiled to 8 bytes (ER requires >= 12 bytes) and ambush template waited on Condition Group `0` (`MAIN`) without disabling gravity/collision. | Implemented `ERLua50Decompiler` (`MAXSTACK = 250`, structured Lua + disassembly view) in `ERLuaScriptService`; fixed `EREmevdScriptCompiler` (`RepeatLastArg` 12-byte padding for `2000[00]`) and `EREventTemplateBuilder` (`AND_1` condition group, `SetCharacterGravity` + `ChangeCharacterCollisionState`, `SyncSpecsForMap`); expanded `EREnemyImporterService` to 95+ verified presets + full `Characters.json` catalog; implemented Milestone 5 DS3/Nightreign → ER porting (`ERCrossGameSourceIndexer`, `ERCrossGameFlverMaterialConverter`, `ERCrossGameCharacterPortService`). |

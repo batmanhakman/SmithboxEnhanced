@@ -1,5 +1,6 @@
 using Hexa.NET.ImGui;
 using StudioCore.Application;
+using StudioCore.Editors.MapEditor.ERWorldCreator;
 using StudioCore.Editors.MetadataEditor;
 using StudioCore.Renderer;
 using StudioCore.Utilities;
@@ -148,7 +149,15 @@ public class AssetBrowserTool
         }
 
         return Project.Locator.AssetFiles.Entries
-            .Select(e => new ModelPreviewEntry(e.Filename, aliases.GetValueOrDefault(e.Filename, ""), ModelPreviewKind.Asset))
+            .Select(e =>
+            {
+                var alias = aliases.GetValueOrDefault(e.Filename, "");
+                if (string.IsNullOrWhiteSpace(alias) && Project.Descriptor.ProjectType == ProjectType.ER)
+                {
+                    alias = ERAssetMetadataCatalog.BuildFallbackBrowserAlias(e.Filename, e.Archive);
+                }
+                return new ModelPreviewEntry(e.Filename, alias, ModelPreviewKind.Asset);
+            })
             .ToList();
     }
 }

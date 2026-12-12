@@ -46,7 +46,7 @@ public sealed class ERCustomShapeSpec
     public float Width { get; set; } = 16.0f;
     public float Height { get; set; } = 1.0f;
     public float Depth { get; set; } = 16.0f;
-    public float UvScale { get; set; } = 0.25f;
+    public float UvScale { get; set; } = ERWorldCreatorConstants.MaterialPresets[0].DefaultUvScale;
 
     /// <summary>
     /// When true (floor/terrain mode), anchors the top surface at Y = 0 and extends down to -Height.
@@ -128,7 +128,7 @@ public static class ERCustomShapeBuilder
             Height = height,
             Depth = depth,
             AnchorTopAtOrigin = true,
-            UvScale = 0.25f,
+            UvScale = materialPreset.DefaultUvScale,
             MatbinPath = materialPreset.MatbinPath,
             AlbedoTexture = materialPreset.AlbedoTexture,
             NormalTexture = materialPreset.NormalTexture,
@@ -206,21 +206,100 @@ public static class ERCustomShapeBuilder
         ArgumentNullException.ThrowIfNull(spec);
 
         var (vertices, indices, min, max) = BuildShapeGeometry(spec);
-        bool requiresFloatUv = vertices.Any(v =>
-            v.UVs.Count > 0 && (MathF.Abs(v.UVs[0].X) >= 15.0f || MathF.Abs(v.UVs[0].Y) >= 15.0f));
+        return AssembleSingleMeshFlver2(rootNodeName, spec, vertices, indices, min, max, materialBank);
+    }
 
+    /// <summary>
+    /// Builds a clean single-mesh ER FLVER2 box/floor whose UVs are pre-subdivided and wrapped for
+    /// a non-unit world <paramref name="partScale"/> at <see cref="ERCustomShapeSpec.UvScale"/> repeats per meter.
+    /// </summary>
+    public static FLVER2 BuildWorldScaledFloorFlver2(
+        string rootNodeName,
+        ERCustomShapeSpec spec,
+        Vector3 partScale,
+        MaterialBank materialBank = null)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+
+        float w = MathF.Max(spec.Width, 0.2f);
+        float h = MathF.Max(spec.Height, 0.2f);
+        float d = MathF.Max(spec.Depth, 0.2f);
+        float uvScale = MathF.Max(spec.UvScale, 0.001f);
+        float yMin = spec.AnchorTopAtOrigin ? -h : 0.0f;
+        float yMax = spec.AnchorTopAtOrigin ? 0.0f : h;
+
+        var absScale = new Vector3(
+            MathF.Max(MathF.Abs(partScale.X), 1e-4f),
+            MathF.Max(MathF.Abs(partScale.Y), 1e-4f),
+            MathF.Max(MathF.Abs(partScale.Z), 1e-4f));
+
+        var vertices = new List<FLVER.Vertex>(256);
+        var indices = new List<int>(512);
+        AppendBoxQuads(-w * 0.5f, w * 0.5f, yMin, yMax, -d * 0.5f, d * 0.5f, uvScale, vertices, indices, absScale);
+        ComputeBounds(vertices, out var min, out var max);
+        return AssembleSingleMeshFlver2(rootNodeName, spec, vertices, indices, min, max, materialBank);
+    }
+
+    private static FLVER2 AssembleSingleMeshFlver2(
+        string rootNodeName,
+        ERCustomShapeSpec spec,
+        List<FLVER.Vertex> vertices,
+        List<int> indices,
+        Vector3 min,
+        Vector3 max,
+        MaterialBank materialBank)
+    {
+
+        // Short2 UVs multiply by uvFactor=2048; clamp/scale UVs into [-15, 15] to prevent int16 overflow.
+        float maxAbsUv = 0f;
+        foreach (var v in vertices)
+        {
+            if (v.UVs.Count > 0)
+                maxAbsUv = MathF.Max(maxAbsUv, MathF.Max(MathF.Abs(v.UVs[0].X), MathF.Abs(v.UVs[0].Y)));
+        }
+        if (maxAbsUv > 15.0f)
+        {
+            float uvScaleFix = 15.0f / maxAbsUv;
+            foreach (var v in vertices)
+            {
+                if (v.UVs.Count > 0)
+                    v.UVs[0] = new Vector3(v.UVs[0].X * uvScaleFix, v.UVs[0].Y * uvScaleFix, v.UVs[0].Z);
+            }
+        }
+
+        // Exact vanilla ER MapPiece 28-byte BufferLayout: Position(Float3), Normal(UByte4), Tangent(UByte4), VertexColor(UByte4Norm,1), UV(Short2)
         var layout = new FLVER2.BufferLayout
         {
             new FLVER.LayoutMember(FLVER.LayoutType.Float3, FLVER.LayoutSemantic.Position, 0),
-            new FLVER.LayoutMember(FLVER.LayoutType.UByte4Norm, FLVER.LayoutSemantic.Normal, 0),
-            new FLVER.LayoutMember(FLVER.LayoutType.UByte4Norm, FLVER.LayoutSemantic.Tangent, 0),
-            new FLVER.LayoutMember(FLVER.LayoutType.Color, FLVER.LayoutSemantic.VertexColor, 0),
-            new FLVER.LayoutMember(
-                requiresFloatUv ? FLVER.LayoutType.Float2 : FLVER.LayoutType.Short2,
-                FLVER.LayoutSemantic.UV, 0)
+            new FLVER.LayoutMember(FLVER.LayoutType.UByte4, FLVER.LayoutSemantic.Normal, 0),
+            new FLVER.LayoutMember(FLVER.LayoutType.UByte4, FLVER.LayoutSemantic.Tangent, 0),
+            new FLVER.LayoutMember(FLVER.LayoutType.UByte4Norm, FLVER.LayoutSemantic.VertexColor, 1),
+            new FLVER.LayoutMember(FLVER.LayoutType.Short2, FLVER.LayoutSemantic.UV, 0)
         };
 
+        var gxList = new FLVER2.GXList
+        {
+            TerminatorID = int.MaxValue,
+            TerminatorLength = 0
+        };
+        gxList.Add(new FLVER2.GXItem("GXMD", 400,
+        [
+            0x01, 0x00, 0x00, 0x00, 0x8E, 0x01, 0x00, 0x00,
+            0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3F,
+            0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x80, 0x3F,
+            0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x80, 0x3F
+        ]));
+        gxList.Add(new FLVER2.GXItem("GX00", 102,
+        [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        ]));
+
         var material = BuildMaterial(spec, materialBank);
+        material.GXIndex = 0;
 
         var flver = new FLVER2
         {
@@ -229,7 +308,10 @@ public static class ERCustomShapeBuilder
                 BigEndian = false,
                 Version = ERWorldCreatorConstants.ErFlverVersion,
                 Unicode = true,
-                Unk4C = 0xFFFF,
+                Unk4C = 0,
+                Unk5C = 0,
+                Unk5D = 2,
+                Unk68 = 4,
                 BoundingBoxMin = min,
                 BoundingBoxMax = max
             },
@@ -252,6 +334,7 @@ public static class ERCustomShapeBuilder
             BoundingBoxMax = max
         });
 
+        flver.GXLists.Add(gxList);
         flver.Materials.Add(material);
         flver.BufferLayouts.Add(layout);
 
@@ -259,29 +342,30 @@ public static class ERCustomShapeBuilder
         {
             UseBoneWeights = false,
             MaterialIndex = 0,
-            NodeIndex = 0,
-            BoundingBox = new FLVER2.Mesh.BoundingBoxes
-            {
-                Min = min,
-                Max = max
-            }
+            NodeIndex = 0
         };
+        AssignMeshBounds(flver, mesh, min, max, minimumHalfExtent: 0.5f);
 
-        mesh.BoneIndices.Add(0);
         mesh.Vertices.AddRange(vertices);
         mesh.VertexBuffers.Add(new FLVER2.VertexBuffer(0));
+        // Emit single base FaceSet (matching vanilla MapPieces) with backface culling disabled.
         mesh.FaceSets.Add(new FLVER2.FaceSet(
             FLVER2.FaceSet.FSFlags.None,
             triangleStrip: false,
-            cullBackfaces: true,
-            unk06: 0,
+            cullBackfaces: false,
+            unk06: 1,
             indices: indices));
 
         flver.Meshes.Add(mesh);
         return flver;
     }
 
-    public static byte[] PackMapBnd(string mapId, string id6, FLVER2 flver)
+    public static byte[] PackMapBnd(
+        string mapId,
+        string id6,
+        FLVER2 flver,
+        byte[] embeddedTpfBytes = null,
+        string embeddedTpfName = null)
     {
         ArgumentNullException.ThrowIfNull(flver);
 
@@ -300,13 +384,68 @@ public static class ERCustomShapeBuilder
         binder.Files.Add(new BinderFile(
             Binder.FileFlags.Flag1,
             200,
-            $@"N:\GR\data\Model\map\{mapId}\MapPiece\{stem}.flver",
+            $@"N:\GR\data\INTERROOT_win64\map\{mapId}\{stem}\Model\{stem}.flver",
             flverBytes)
         {
             CompressionType = DCX.Type.None
         });
 
+        if (embeddedTpfBytes is { Length: > 0 })
+        {
+            var tpfName = string.IsNullOrWhiteSpace(embeddedTpfName) ? "aet210_023.tpf" : Path.GetFileName(embeddedTpfName);
+            binder.Files.Add(new BinderFile(
+                Binder.FileFlags.Flag1,
+                300,
+                $@"N:\GR\data\INTERROOT_win64\map\{mapId}\{stem}\Model\{tpfName}",
+                embeddedTpfBytes)
+            {
+                CompressionType = DCX.Type.None
+            });
+        }
+
         return binder.Write();
+    }
+
+    public static bool TryLoadEmbeddedAetTpf(
+        Func<string, Memory<byte>?> tryReadVfs,
+        string textureName,
+        out byte[] tpfBytes,
+        out string tpfFileName)
+    {
+        tpfBytes = null;
+        tpfFileName = null;
+        if (tryReadVfs == null || string.IsNullOrWhiteSpace(textureName))
+            return false;
+
+        var fileName = Path.GetFileName(textureName.Replace('\\', '/'));
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        if (stem.Length >= 10 && stem.StartsWith("AET", StringComparison.OrdinalIgnoreCase))
+        {
+            var lastUnderscore = stem.LastIndexOf('_');
+            if (lastUnderscore > 0 && lastUnderscore == stem.Length - 2)
+                stem = stem[..lastUnderscore];
+        }
+
+        var lowerStem = stem.ToLowerInvariant();
+        if (!lowerStem.StartsWith("aet", StringComparison.Ordinal) || lowerStem.Length < 6)
+            return false;
+
+        var group = lowerStem[..6];
+        var vfsPath = $"/asset/aet/{group}/{lowerStem}.tpf.dcx";
+        try
+        {
+            var data = tryReadVfs(vfsPath);
+            if (data is not { Length: > 0 } raw)
+                return false;
+
+            tpfBytes = DCX.Is(raw) ? DCX.Decompress(raw).ToArray() : raw.ToArray();
+            tpfFileName = $"{lowerStem}.tpf";
+            return tpfBytes.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static byte[] PackCustomAegGeomBnd(string aegId, FLVER2 flver)
@@ -329,7 +468,7 @@ public static class ERCustomShapeBuilder
         binder.Files.Add(new BinderFile(
             Binder.FileFlags.Flag1,
             200,
-            $@"N:\GR\data\Asset\Environment\geometry\{group}\{upper}\sib\{upper}.flver",
+            $@"N:\GR\data\INTERROOT_win64\asset\aeg\{group}\{upper}\sib\{upper}.flver",
             flverBytes)
         {
             CompressionType = DCX.Type.None
@@ -352,11 +491,26 @@ public static class ERCustomShapeBuilder
             Position = position,
             Rotation = Vector3.Zero,
             Scale = Vector3.One,
+            MapStudioLayer = uint.MaxValue,
             EntityID = 0,
             InstanceID = 0,
+            isUsePartsDrawParamID = 1,
+            PartsDrawParamID = 2046,
+            OverridePointLightShadowSrc = 0,
+            IsPointLightShadowSrc = 0,
+            OverrideDirLightShadowSrc = 0,
+            IsDirLightShadowSrc = 1,
+            OverrideShadowDest = 0,
+            IsShadowDest = 1,
+            OverrideShadowOnly = 0,
+            IsShadowOnly = 0,
+            OverrideDrawByReflectCam = 0,
+            DrawByReflectCam = 0,
+            OverrideDrawOnlyReflectCam = 0,
+            DrawOnlyReflectCam = 0,
             UnkE3C = -1,
             DisplayDataStruct = new MSBE.Part.DisplayDataStruct { UnkC4 = -1 },
-            GparamConfigStruct = new MSBE.Part.GparamConfigStruct(),
+            GparamConfigStruct = new MSBE.Part.GparamConfigStruct { LightSetID = -1, FogParamID = -1 },
             GrassConfigStruct = new MSBE.Part.GrassConfigStruct
             {
                 GrassConfigStruct_Unk18 = -1,
@@ -364,21 +518,16 @@ public static class ERCustomShapeBuilder
             },
             UnkStruct8 = new MSBE.Part.UnkStruct8(),
             UnkStruct9 = new MSBE.Part.UnkStruct9(),
-            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1 },
+            TileLoadConfig = new MSBE.Part.TileLoadConfig { TileLoadConfig_Unk0C = -1, CullingHeightBehavior = -1 },
             UnkStruct11 = new MSBE.Part.UnkStruct11()
         };
 
-        var full = ERWorldCreatorConstants.CreateFullGroupMask();
-        Array.Copy(full, part.DisplayDataStruct.DrawGroups, 8);
-        Array.Copy(full, part.DisplayDataStruct.DisplayGroups, 8);
+        ERWorldCreatorConstants.ApplyDisplayDataMasks(part.DisplayDataStruct);
 
-        if (ERWorldCreatorConstants.TryParseMapId(mapId, out var aa, out var bb, out var cc, out var dd))
-        {
-            part.TileLoadConfig.MapID[0] = dd;
-            part.TileLoadConfig.MapID[1] = cc;
-            part.TileLoadConfig.MapID[2] = bb;
-            part.TileLoadConfig.MapID[3] = aa;
-        }
+        part.TileLoadConfig.MapID[0] = 0xFF;
+        part.TileLoadConfig.MapID[1] = 0xFF;
+        part.TileLoadConfig.MapID[2] = 0xFF;
+        part.TileLoadConfig.MapID[3] = 0xFF;
 
         return part;
     }
@@ -418,7 +567,12 @@ public static class ERCustomShapeBuilder
 
             var materialBank = project.Handler.MaterialData?.PrimaryBank;
             var flver = BuildFlver2(stem, spec, materialBank);
-            var mapBndBytes = PackMapBnd(mapId, id6, flver);
+            TryLoadEmbeddedAetTpf(
+                p => project.VFS.FS.FileExists(p) ? project.VFS.FS.ReadFile(p) : null,
+                spec.AlbedoTexture,
+                out var embeddedTpf,
+                out var embeddedTpfName);
+            var mapBndBytes = PackMapBnd(mapId, id6, flver, embeddedTpf, embeddedTpfName);
 
             var vfsPath = ERWorldCreatorConstants.GetMapBndVfsPath(mapId, id6);
             var relPath = ERWorldCreatorConstants.ToProjectRelativePath(vfsPath);
@@ -610,7 +764,7 @@ public static class ERCustomShapeBuilder
     public static void RegisterMapPieceEntry(ProjectEntry project, string vfsPath, string stem) =>
         RegisterAssetLocatorEntry(project.Locator.MapPieceFiles, vfsPath, stem, "mapbnd");
 
-    private static void RegisterAssetLocatorEntry(FileDictionary dict, string vfsPath, string stem, string extension)
+    public static void RegisterAssetLocatorEntry(FileDictionary dict, string vfsPath, string stem, string extension)
     {
         if (dict == null)
             return;
@@ -657,7 +811,7 @@ public static class ERCustomShapeBuilder
                 material.Textures.Add(new FLVER2.Texture
                 {
                     ParamName = param,
-                    Path = ResolveDefaultTextureForParam(param, spec),
+                    Path = FormatErTexturePath(ResolveDefaultTextureForParam(param, spec)),
                     TilingScale = Vector2.One,
                     TilingTypeU = FLVER2.Texture.TilingType.Repeat,
                     TilingTypeV = FLVER2.Texture.TilingType.Repeat
@@ -667,12 +821,39 @@ public static class ERCustomShapeBuilder
 
         if (material.Textures.Count == 0)
         {
-            material.Textures.Add(CreateTextureSlot("C_Metalness_snp_Texture2D_0_AlbedoMap", spec.AlbedoTexture));
-            material.Textures.Add(CreateTextureSlot("C_Metalness_snp_Texture2D_1_NormalMap", spec.NormalTexture));
-            material.Textures.Add(CreateTextureSlot("C_Metalness_snp_Texture2D_2_MetallicMap", spec.MetallicTexture));
+            if (string.IsNullOrWhiteSpace(spec.MetallicTexture)
+                || shortName.Equals("AEG100_017", StringComparison.OrdinalIgnoreCase))
+            {
+                material.Textures.Add(CreateTextureSlot("M_AMSN_V__snp_Texture2D_2_AlbedoMap_0", FormatErTexturePath(spec.AlbedoTexture)));
+                material.Textures.Add(CreateTextureSlot("M_AMSN_V__snp_Texture2D_1_NormalMap_0", FormatErTexturePath(spec.NormalTexture)));
+            }
+            else
+            {
+                material.Textures.Add(CreateTextureSlot("M_AMSN__snp_Texture2D_0_AlbedoMap_0", FormatErTexturePath(spec.AlbedoTexture)));
+                material.Textures.Add(CreateTextureSlot("M_AMSN__snp_Texture2D_2_MetallicMap_0", FormatErTexturePath(spec.MetallicTexture)));
+                material.Textures.Add(CreateTextureSlot("M_AMSN__snp_Texture2D_1_NormalMap_0", FormatErTexturePath(spec.NormalTexture)));
+            }
         }
 
         return material;
+    }
+
+    private static string FormatErTexturePath(string tex)
+    {
+        if (string.IsNullOrWhiteSpace(tex))
+            return string.Empty;
+
+        var trimmed = tex.Trim();
+        if (trimmed.Contains('\\') || trimmed.Contains('/'))
+            return trimmed;
+
+        if (trimmed.StartsWith("AET", StringComparison.OrdinalIgnoreCase) && trimmed.Length >= 6)
+            return $@"N:\GR\data\Asset\Environment\texture\{trimmed.Substring(0, 6).ToUpperInvariant()}\{trimmed}";
+
+        if (trimmed.StartsWith("SYSTEX", StringComparison.OrdinalIgnoreCase))
+            return $@"N:\GR\data\other\SysTex\{trimmed}";
+
+        return trimmed;
     }
 
     private static FLVER2.Texture CreateTextureSlot(string paramName, string path) => new()
@@ -762,34 +943,126 @@ public static class ERCustomShapeBuilder
 
     private static void AppendBoxQuads(
         float x0, float x1, float y0, float y1, float z0, float z1,
-        float uvScale, List<FLVER.Vertex> vertices, List<int> indices)
+        float uvScale, List<FLVER.Vertex> vertices, List<int> indices,
+        Vector3? partScale = null)
     {
-        var p000 = new Vector3(x0, y0, z0);
-        var p100 = new Vector3(x1, y0, z0);
-        var p101 = new Vector3(x1, y0, z1);
-        var p001 = new Vector3(x0, y0, z1);
-
-        var p010 = new Vector3(x0, y1, z0);
-        var p110 = new Vector3(x1, y1, z0);
-        var p111 = new Vector3(x1, y1, z1);
-        var p011 = new Vector3(x0, y1, z1);
-
         float w = x1 - x0;
         float h = y1 - y0;
         float d = z1 - z0;
 
-        AddQuadOutward(vertices, indices, p011, p111, p110, p010, Vector3.UnitY,
-            new(0, 0), new(w * uvScale, 0), new(w * uvScale, d * uvScale), new(0, d * uvScale));
-        AddQuadOutward(vertices, indices, p000, p100, p101, p001, -Vector3.UnitY,
-            new(0, 0), new(w * uvScale, 0), new(w * uvScale, d * uvScale), new(0, d * uvScale));
-        AddQuadOutward(vertices, indices, p001, p101, p111, p011, Vector3.UnitZ,
-            new(0, h * uvScale), new(w * uvScale, h * uvScale), new(w * uvScale, 0), new(0, 0));
-        AddQuadOutward(vertices, indices, p100, p000, p010, p110, -Vector3.UnitZ,
-            new(0, h * uvScale), new(w * uvScale, h * uvScale), new(w * uvScale, 0), new(0, 0));
-        AddQuadOutward(vertices, indices, p000, p001, p011, p010, -Vector3.UnitX,
-            new(0, h * uvScale), new(d * uvScale, h * uvScale), new(d * uvScale, 0), new(0, 0));
-        AddQuadOutward(vertices, indices, p101, p100, p110, p111, Vector3.UnitX,
-            new(0, h * uvScale), new(d * uvScale, h * uvScale), new(d * uvScale, 0), new(0, 0));
+        float uvScaleX = uvScale * (partScale?.X ?? 1.0f);
+        float uvScaleY = uvScale * (partScale?.Y ?? 1.0f);
+        float uvScaleZ = uvScale * (partScale?.Z ?? 1.0f);
+
+        int nx, ny, nz;
+        if (partScale.HasValue)
+        {
+            const float maxUvPerQuad = 13.0f;
+            nx = Math.Clamp((int)MathF.Ceiling(w * uvScaleX / maxUvPerQuad), 1, 128);
+            ny = Math.Clamp((int)MathF.Ceiling(h * uvScaleY / maxUvPerQuad), 1, 64);
+            nz = Math.Clamp((int)MathF.Ceiling(d * uvScaleZ / maxUvPerQuad), 1, 128);
+        }
+        else
+        {
+            float maxCellWorld = MathF.Min(8.0f, 10.0f / MathF.Max(uvScale, 0.001f));
+            nx = Math.Clamp((int)MathF.Ceiling(w / maxCellWorld), 1, 128);
+            ny = Math.Clamp((int)MathF.Ceiling(h / maxCellWorld), 1, 64);
+            nz = Math.Clamp((int)MathF.Ceiling(d / maxCellWorld), 1, 128);
+        }
+
+        for (int ix = 0; ix < nx; ix++)
+        {
+            float tx0 = (float)ix / nx;
+            float tx1 = (float)(ix + 1) / nx;
+            float cx0 = x0 + tx0 * w;
+            float cx1 = x0 + tx1 * w;
+            float cu0 = tx0 * w * uvScaleX;
+            float cu1 = tx1 * w * uvScaleX;
+
+            for (int iz = 0; iz < nz; iz++)
+            {
+                float tz0 = (float)iz / nz;
+                float tz1 = (float)(iz + 1) / nz;
+                float cz0 = z0 + tz0 * d;
+                float cz1 = z0 + tz1 * d;
+                float cv0 = tz0 * d * uvScaleZ;
+                float cv1 = tz1 * d * uvScaleZ;
+
+                // Top (+Y)
+                AddQuadOutward(vertices, indices,
+                    new(cx0, y1, cz1), new(cx1, y1, cz1), new(cx1, y1, cz0), new(cx0, y1, cz0),
+                    Vector3.UnitY,
+                    new(cu0, cv1), new(cu1, cv1), new(cu1, cv0), new(cu0, cv0));
+
+                // Bottom (-Y)
+                AddQuadOutward(vertices, indices,
+                    new(cx0, y0, cz0), new(cx1, y0, cz0), new(cx1, y0, cz1), new(cx0, y0, cz1),
+                    -Vector3.UnitY,
+                    new(cu0, cv0), new(cu1, cv0), new(cu1, cv1), new(cu0, cv1));
+            }
+        }
+
+        // Front (+Z) & Back (-Z) subdivided by (nx, ny)
+        for (int ix = 0; ix < nx; ix++)
+        {
+            float tx0 = (float)ix / nx;
+            float tx1 = (float)(ix + 1) / nx;
+            float cx0 = x0 + tx0 * w;
+            float cx1 = x0 + tx1 * w;
+            float cu0 = tx0 * w * uvScaleX;
+            float cu1 = tx1 * w * uvScaleX;
+
+            for (int iy = 0; iy < ny; iy++)
+            {
+                float ty0 = (float)iy / ny;
+                float ty1 = (float)(iy + 1) / ny;
+                float cy0 = y0 + ty0 * h;
+                float cy1 = y0 + ty1 * h;
+                float cv0 = (1.0f - ty0) * h * uvScaleY;
+                float cv1 = (1.0f - ty1) * h * uvScaleY;
+
+                AddQuadOutward(vertices, indices,
+                    new(cx0, cy0, z1), new(cx1, cy0, z1), new(cx1, cy1, z1), new(cx0, cy1, z1),
+                    Vector3.UnitZ,
+                    new(cu0, cv0), new(cu1, cv0), new(cu1, cv1), new(cu0, cv1));
+
+                AddQuadOutward(vertices, indices,
+                    new(cx1, cy0, z0), new(cx0, cy0, z0), new(cx0, cy1, z0), new(cx1, cy1, z0),
+                    -Vector3.UnitZ,
+                    new(cu0, cv0), new(cu1, cv0), new(cu1, cv1), new(cu0, cv1));
+            }
+        }
+
+        // Left (-X) & Right (+X) subdivided by (nz, ny)
+        for (int iz = 0; iz < nz; iz++)
+        {
+            float tz0 = (float)iz / nz;
+            float tz1 = (float)(iz + 1) / nz;
+            float cz0 = z0 + tz0 * d;
+            float cz1 = z0 + tz1 * d;
+            float cu0 = tz0 * d * uvScaleZ;
+            float cu1 = tz1 * d * uvScaleZ;
+
+            for (int iy = 0; iy < ny; iy++)
+            {
+                float ty0 = (float)iy / ny;
+                float ty1 = (float)(iy + 1) / ny;
+                float cy0 = y0 + ty0 * h;
+                float cy1 = y0 + ty1 * h;
+                float cv0 = (1.0f - ty0) * h * uvScaleY;
+                float cv1 = (1.0f - ty1) * h * uvScaleY;
+
+                AddQuadOutward(vertices, indices,
+                    new(x0, cy0, cz0), new(x0, cy0, cz1), new(x0, cy1, cz1), new(x0, cy1, cz0),
+                    -Vector3.UnitX,
+                    new(cu0, cv0), new(cu1, cv0), new(cu1, cv1), new(cu0, cv1));
+
+                AddQuadOutward(vertices, indices,
+                    new(x1, cy0, cz1), new(x1, cy0, cz0), new(x1, cy1, cz0), new(x1, cy1, cz1),
+                    Vector3.UnitX,
+                    new(cu0, cv0), new(cu1, cv0), new(cu1, cv1), new(cu0, cv1));
+            }
+        }
     }
 
     private static void AppendCylinder(
@@ -1082,8 +1355,9 @@ public static class ERCustomShapeBuilder
         ERCustomShapeSpec spec, float width, float depth, float uvScale,
         List<FLVER.Vertex> vertices, List<int> indices)
     {
-        int segX = Math.Clamp(spec.TerrainSegmentsX, 4, 128);
-        int segZ = Math.Clamp(spec.TerrainSegmentsZ, 4, 128);
+        float maxCellWorld = 10.0f / MathF.Max(uvScale, 0.001f);
+        int segX = Math.Clamp(Math.Max(spec.TerrainSegmentsX, (int)MathF.Ceiling(width / maxCellWorld)), 4, 128);
+        int segZ = Math.Clamp(Math.Max(spec.TerrainSegmentsZ, (int)MathF.Ceiling(depth / maxCellWorld)), 4, 128);
         float halfW = width * 0.5f;
         float halfD = depth * 0.5f;
 
@@ -1134,10 +1408,14 @@ public static class ERCustomShapeBuilder
 
         float baseOffsetY = spec.AnchorTopAtOrigin ? -ComputeMaxHeight(heights) : 0.0f;
 
-        // 3. Emit top surface grid with smooth finite-difference normals
+        // 3. Emit top surface grid with smooth finite-difference normals and per-quad wrapped UVs
         float dxStep = width / segX;
         float dzStep = depth / segZ;
-        int gridBaseVertex = vertices.Count;
+
+        var gridPos = new Vector3[segX + 1, segZ + 1];
+        var gridNorm = new Vector3[segX + 1, segZ + 1];
+        var gridTan = new Vector4[segX + 1, segZ + 1];
+        var gridUv = new Vector2[segX + 1, segZ + 1];
 
         for (int iz = 0; iz <= segZ; iz++)
         {
@@ -1159,28 +1437,36 @@ public static class ERCustomShapeBuilder
                 var tangent = Vector3.Normalize(new Vector3(1.0f, (hR - hL) / stepX, 0.0f));
                 tangent = Vector3.Normalize(tangent - Vector3.Dot(tangent, normal) * normal);
 
-                vertices.Add(MakeVertex(
-                    new Vector3(wx, wy, wz),
-                    normal,
-                    new Vector4(tangent, 1.0f),
-                    new FLVER.VertexColor(255, 255, 255, 255),
-                    new Vector2((wx + halfW) * uvScale, (wz + halfD) * uvScale)));
+                gridPos[ix, iz] = new Vector3(wx, wy, wz);
+                gridNorm[ix, iz] = normal;
+                gridTan[ix, iz] = new Vector4(tangent, 1.0f);
+                gridUv[ix, iz] = new Vector2((wx + halfW) * uvScale, (wz + halfD) * uvScale);
             }
         }
 
-        int stride = segX + 1;
+        var white = new FLVER.VertexColor(255, 255, 255, 255);
         for (int iz = 0; iz < segZ; iz++)
         {
             for (int ix = 0; ix < segX; ix++)
             {
-                int i00 = gridBaseVertex + iz * stride + ix;
-                int i10 = i00 + 1;
-                int i01 = i00 + stride;
-                int i11 = i01 + 1;
+                var uv01 = gridUv[ix, iz + 1];
+                var uv11 = gridUv[ix + 1, iz + 1];
+                var uv10 = gridUv[ix + 1, iz];
+                var uv00 = gridUv[ix, iz];
+                WrapQuadUvs(ref uv01, ref uv11, ref uv10, ref uv00);
 
-                // Top-facing LH CCW winding: (i01, i11, i10) and (i01, i10, i00)
-                AddGridTriangleOutward(vertices, indices, i01, i11, i10, Vector3.UnitY);
-                AddGridTriangleOutward(vertices, indices, i01, i10, i00, Vector3.UnitY);
+                int idx01 = vertices.Count;
+                vertices.Add(MakeVertex(gridPos[ix, iz + 1], gridNorm[ix, iz + 1], gridTan[ix, iz + 1], white, uv01));
+                int idx11 = vertices.Count;
+                vertices.Add(MakeVertex(gridPos[ix + 1, iz + 1], gridNorm[ix + 1, iz + 1], gridTan[ix + 1, iz + 1], white, uv11));
+                int idx10 = vertices.Count;
+                vertices.Add(MakeVertex(gridPos[ix + 1, iz], gridNorm[ix + 1, iz], gridTan[ix + 1, iz], white, uv10));
+                int idx00 = vertices.Count;
+                vertices.Add(MakeVertex(gridPos[ix, iz], gridNorm[ix, iz], gridTan[ix, iz], white, uv00));
+
+                // Top-facing LH CCW winding: (idx01, idx11, idx10) and (idx01, idx10, idx00)
+                AddGridTriangleOutward(vertices, indices, idx01, idx11, idx10, Vector3.UnitY);
+                AddGridTriangleOutward(vertices, indices, idx01, idx10, idx00, Vector3.UnitY);
             }
         }
 
@@ -1189,10 +1475,24 @@ public static class ERCustomShapeBuilder
         {
             float minY = baseOffsetY + ComputeMinHeight(heights) - spec.TerrainThickness;
 
-            // Bottom cap (-Y)
-            AddQuadOutward(vertices, indices,
-                new(-halfW, minY, -halfD), new(halfW, minY, -halfD), new(halfW, minY, halfD), new(-halfW, minY, halfD),
-                -Vector3.UnitY, new(0, 0), new(width * uvScale, 0), new(width * uvScale, depth * uvScale), new(0, depth * uvScale));
+            // Bottom cap (-Y) subdivided identically so UVs wrap cleanly within Short2 bounds
+            for (int iz = 0; iz < segZ; iz++)
+            {
+                float zA = -halfD + iz * dzStep;
+                float zB = zA + dzStep;
+                for (int ix = 0; ix < segX; ix++)
+                {
+                    float xA = -halfW + ix * dxStep;
+                    float xB = xA + dxStep;
+                    AddQuadOutward(vertices, indices,
+                        new(xA, minY, zA), new(xB, minY, zA), new(xB, minY, zB), new(xA, minY, zB),
+                        -Vector3.UnitY,
+                        new((xA + halfW) * uvScale, (zA + halfD) * uvScale),
+                        new((xB + halfW) * uvScale, (zA + halfD) * uvScale),
+                        new((xB + halfW) * uvScale, (zB + halfD) * uvScale),
+                        new((xA + halfW) * uvScale, (zB + halfD) * uvScale));
+                }
+            }
 
             // Front (+Z, iz = segZ) & Back (-Z, iz = 0) skirts
             for (int ix = 0; ix < segX; ix++)
@@ -1388,8 +1688,50 @@ public static class ERCustomShapeBuilder
         Vector3 outwardNormal,
         Vector2 uvA, Vector2 uvB, Vector2 uvC, Vector2 uvD)
     {
-        AddTriangleOutward(vertices, indices, a, b, c, outwardNormal, uvA, uvB, uvC);
-        AddTriangleOutward(vertices, indices, a, c, d, outwardNormal, uvA, uvC, uvD);
+        WrapQuadUvs(ref uvA, ref uvB, ref uvC, ref uvD);
+        var n = Vector3.Normalize(outwardNormal);
+        var tangentDir = Vector3.Normalize(b - a);
+        if (!float.IsFinite(tangentDir.X) || tangentDir.LengthSquared() < 1e-6f)
+            tangentDir = MathF.Abs(n.Y) < 0.9f ? Vector3.Normalize(Vector3.Cross(n, Vector3.UnitY)) : Vector3.UnitX;
+        else
+            tangentDir = Vector3.Normalize(tangentDir - Vector3.Dot(tangentDir, n) * n);
+
+        var tangent = new Vector4(tangentDir, 1.0f);
+        var color = new FLVER.VertexColor(255, 255, 255, 255);
+
+        int idxA = vertices.Count;
+        vertices.Add(MakeVertex(a, n, tangent, color, uvA));
+        int idxB = vertices.Count;
+        vertices.Add(MakeVertex(b, n, tangent, color, uvB));
+        int idxC = vertices.Count;
+        vertices.Add(MakeVertex(c, n, tangent, color, uvC));
+        int idxD = vertices.Count;
+        vertices.Add(MakeVertex(d, n, tangent, color, uvD));
+
+        EmitOutwardTriangleIndices(indices, idxA, idxB, idxC, a, b, c, n);
+        EmitOutwardTriangleIndices(indices, idxA, idxC, idxD, a, c, d, n);
+    }
+
+    private static void EmitOutwardTriangleIndices(
+        List<int> indices,
+        int idxA, int idxB, int idxC,
+        Vector3 a, Vector3 b, Vector3 c,
+        Vector3 outwardNormal)
+    {
+        // Outward LH CCW: Dot(Cross(c - a, b - a), n) >= 0
+        var lhCross = Vector3.Cross(c - a, b - a);
+        if (Vector3.Dot(lhCross, outwardNormal) >= 0.0f)
+        {
+            indices.Add(idxA);
+            indices.Add(idxB);
+            indices.Add(idxC);
+        }
+        else
+        {
+            indices.Add(idxA);
+            indices.Add(idxC);
+            indices.Add(idxB);
+        }
     }
 
     private static void AddTriangleOutward(
@@ -1399,6 +1741,7 @@ public static class ERCustomShapeBuilder
         Vector3 outwardNormal,
         Vector2 uvA, Vector2 uvB, Vector2 uvC)
     {
+        WrapTriUvs(ref uvA, ref uvB, ref uvC);
         var n = Vector3.Normalize(outwardNormal);
         var tangentDir = Vector3.Normalize(b - a);
         if (!float.IsFinite(tangentDir.X) || tangentDir.LengthSquared() < 1e-6f)
@@ -1446,6 +1789,27 @@ public static class ERCustomShapeBuilder
         return v;
     }
 
+    private static void AssignMeshBounds(FLVER2 flver, FLVER2.Mesh mesh, Vector3 min, Vector3 max, float minimumHalfExtent = 0.05f)
+    {
+        mesh.BoundingBox ??= new FLVER2.Mesh.BoundingBoxes();
+        if (flver.Header.Unk5D == 2 || flver.Header.Version >= ERWorldCreatorConstants.ErFlverVersion)
+        {
+            // In Elden Ring FLVER2 (0x2001A / Unk5D=2), Mesh.BoundingBox is an OBB:
+            // Min = positive half-extents, Max = Euler rotation (radians), Unk = center.
+            var center = (min + max) * 0.5f;
+            var halfExtents = Vector3.Max((max - min) * 0.5f, new Vector3(minimumHalfExtent));
+            mesh.BoundingBox.Min = halfExtents;
+            mesh.BoundingBox.Max = Vector3.Zero;
+            mesh.BoundingBox.Unk = center;
+        }
+        else
+        {
+            mesh.BoundingBox.Min = min;
+            mesh.BoundingBox.Max = max;
+            mesh.BoundingBox.Unk = Vector3.Zero;
+        }
+    }
+
     private static void ComputeBounds(IReadOnlyList<FLVER.Vertex> vertices, out Vector3 min, out Vector3 max)
     {
         min = new Vector3(float.MaxValue);
@@ -1462,5 +1826,437 @@ public static class ERCustomShapeBuilder
             min = Vector3.Zero;
             max = Vector3.Zero;
         }
+    }
+
+    /// <summary>
+    /// Shifts all 4 UVs by an exact integer offset so textures repeat seamlessly while staying safely inside Short2 range.
+    /// </summary>
+    private static void WrapQuadUvs(ref Vector2 a, ref Vector2 b, ref Vector2 c, ref Vector2 d)
+    {
+        float offU = MathF.Floor(MathF.Min(MathF.Min(a.X, b.X), MathF.Min(c.X, d.X)));
+        float offV = MathF.Floor(MathF.Min(MathF.Min(a.Y, b.Y), MathF.Min(c.Y, d.Y)));
+        var offset = new Vector2(offU, offV);
+        a -= offset;
+        b -= offset;
+        c -= offset;
+        d -= offset;
+    }
+
+    /// <summary>
+    /// Shifts all 3 UVs by an exact integer offset so textures repeat seamlessly while staying safely inside Short2 range.
+    /// </summary>
+    private static void WrapTriUvs(ref Vector2 a, ref Vector2 b, ref Vector2 c)
+    {
+        float offU = MathF.Floor(MathF.Min(a.X, MathF.Min(b.X, c.X)));
+        float offV = MathF.Floor(MathF.Min(a.Y, MathF.Min(b.Y, c.Y)));
+        var offset = new Vector2(offU, offV);
+        a -= offset;
+        b -= offset;
+        c -= offset;
+    }
+
+    /// <summary>
+    /// Recomputes world-scale box-projected UVs on all meshes of <paramref name="flver"/> using
+    /// <paramref name="partScale"/> and subdivides oversized triangles so textures tile at
+    /// <paramref name="uvScalePerMeter"/> repeats per meter without hitting Short2 UV limits.
+    /// </summary>
+    public static int RetileFlverUvsForWorldScale(FLVER2 flver, Vector3 partScale, float uvScalePerMeter)
+    {
+        ArgumentNullException.ThrowIfNull(flver);
+
+        float uvScale = MathF.Max(uvScalePerMeter, 0.001f);
+        var absScale = new Vector3(
+            MathF.Max(MathF.Abs(partScale.X), 1e-4f),
+            MathF.Max(MathF.Abs(partScale.Y), 1e-4f),
+            MathF.Max(MathF.Abs(partScale.Z), 1e-4f));
+
+        foreach (var mat in flver.Materials)
+        {
+            foreach (var tex in mat.Textures)
+            {
+                tex.TilingTypeU = FLVER2.Texture.TilingType.Repeat;
+                tex.TilingTypeV = FLVER2.Texture.TilingType.Repeat;
+            }
+        }
+
+        const float MaxUvSpanPerTriangle = 10.5f;
+        const int MaxSubdivisionDepth = 12;
+        const int MaxVerticesPerMesh = 60000; // Multiple of 3 (20,000 tris), strictly <= 65,535 for 16-bit index safety
+        int totalTris = 0;
+        var outputMeshes = new List<FLVER2.Mesh>(flver.Meshes.Count);
+
+        foreach (var mesh in flver.Meshes)
+        {
+            if (mesh.Vertices == null || mesh.Vertices.Count == 0 || mesh.FaceSets == null || mesh.FaceSets.Count == 0)
+            {
+                outputMeshes.Add(mesh);
+                continue;
+            }
+
+            var baseFaceSet = mesh.FaceSets[0];
+            var triIndices = baseFaceSet.Triangulate(false);
+            if (triIndices == null || triIndices.Count < 3)
+            {
+                outputMeshes.Add(mesh);
+                continue;
+            }
+
+            var workStack = new Stack<(FLVER.Vertex A, FLVER.Vertex B, FLVER.Vertex C, Vector2 UvA, Vector2 UvB, Vector2 UvC, int Depth)>();
+            var newVertices = new List<FLVER.Vertex>();
+
+            for (int t = triIndices.Count - 3; t >= 0; t -= 3)
+            {
+                var vA = CloneVertex(mesh.Vertices[triIndices[t]]);
+                var vB = CloneVertex(mesh.Vertices[triIndices[t + 1]]);
+                var vC = CloneVertex(mesh.Vertices[triIndices[t + 2]]);
+
+                var wA = vA.Position * absScale;
+                var wB = vB.Position * absScale;
+                var wC = vC.Position * absScale;
+
+                var faceNormal = Vector3.Cross(wC - wA, wB - wA);
+                int axis = ChooseDominantBoxAxis(faceNormal);
+                var uvA = ProjectWorldUv(wA, axis, uvScale);
+                var uvB = ProjectWorldUv(wB, axis, uvScale);
+                var uvC = ProjectWorldUv(wC, axis, uvScale);
+
+                workStack.Push((vA, vB, vC, uvA, uvB, uvC, 0));
+            }
+
+            while (workStack.Count > 0)
+            {
+                var (vA, vB, vC, uvA, uvB, uvC, depth) = workStack.Pop();
+                float spanU = MathF.Max(uvA.X, MathF.Max(uvB.X, uvC.X)) - MathF.Min(uvA.X, MathF.Min(uvB.X, uvC.X));
+                float spanV = MathF.Max(uvA.Y, MathF.Max(uvB.Y, uvC.Y)) - MathF.Min(uvA.Y, MathF.Min(uvB.Y, uvC.Y));
+
+                if (depth < MaxSubdivisionDepth && (spanU > MaxUvSpanPerTriangle || spanV > MaxUvSpanPerTriangle))
+                {
+                    float lenAB = Vector2.DistanceSquared(uvA, uvB);
+                    float lenBC = Vector2.DistanceSquared(uvB, uvC);
+                    float lenCA = Vector2.DistanceSquared(uvC, uvA);
+
+                    if (lenAB >= lenBC && lenAB >= lenCA)
+                    {
+                        var vM = LerpVertex(vA, vB, 0.5f);
+                        var uvM = (uvA + uvB) * 0.5f;
+                        workStack.Push((vM, vB, vC, uvM, uvB, uvC, depth + 1));
+                        workStack.Push((vA, vM, vC, uvA, uvM, uvC, depth + 1));
+                    }
+                    else if (lenBC >= lenCA)
+                    {
+                        var vM = LerpVertex(vB, vC, 0.5f);
+                        var uvM = (uvB + uvC) * 0.5f;
+                        workStack.Push((vA, vM, vC, uvA, uvM, uvC, depth + 1));
+                        workStack.Push((vA, vB, vM, uvA, uvB, uvM, depth + 1));
+                    }
+                    else
+                    {
+                        var vM = LerpVertex(vC, vA, 0.5f);
+                        var uvM = (uvC + uvA) * 0.5f;
+                        workStack.Push((vM, vB, vC, uvM, uvB, uvC, depth + 1));
+                        workStack.Push((vA, vB, vM, uvA, uvB, uvM, depth + 1));
+                    }
+                    continue;
+                }
+
+                WrapTriUvs(ref uvA, ref uvB, ref uvC);
+                var outA = new FLVER.Vertex(vA);
+                var outB = new FLVER.Vertex(vB);
+                var outC = new FLVER.Vertex(vC);
+                SetPrimaryUv(outA, uvA);
+                SetPrimaryUv(outB, uvB);
+                SetPrimaryUv(outC, uvC);
+
+                newVertices.Add(outA);
+                newVertices.Add(outB);
+                newVertices.Add(outC);
+                totalTris++;
+            }
+
+            if (newVertices.Count <= MaxVerticesPerMesh)
+            {
+                var newIndices = new List<int>(newVertices.Count);
+                for (int i = 0; i < newVertices.Count; i++)
+                    newIndices.Add(i);
+
+                mesh.Vertices = newVertices;
+                mesh.FaceSets.Clear();
+                mesh.FaceSets.Add(new FLVER2.FaceSet(
+                    FLVER2.FaceSet.FSFlags.None,
+                    triangleStrip: false,
+                    cullBackfaces: baseFaceSet.CullBackfaces,
+                    unk06: baseFaceSet.Unk06,
+                    indices: newIndices));
+                outputMeshes.Add(mesh);
+            }
+            else
+            {
+                bool hadBoundingBox = mesh.BoundingBox != null;
+                var origVertexBuffers = mesh.VertexBuffers.ToList();
+                var origBoneIndices = mesh.BoneIndices.ToList();
+
+                for (int start = 0; start < newVertices.Count; start += MaxVerticesPerMesh)
+                {
+                    int count = Math.Min(MaxVerticesPerMesh, newVertices.Count - start);
+                    var chunkVerts = newVertices.GetRange(start, count);
+                    var chunkIndices = new List<int>(count);
+                    for (int i = 0; i < count; i++)
+                        chunkIndices.Add(i);
+
+                    FLVER2.Mesh chunkMesh;
+                    if (start == 0)
+                    {
+                        chunkMesh = mesh;
+                    }
+                    else
+                    {
+                        chunkMesh = new FLVER2.Mesh
+                        {
+                            MaterialIndex = mesh.MaterialIndex,
+                            NodeIndex = mesh.NodeIndex,
+                            UseBoneWeights = mesh.UseBoneWeights,
+                            BoneIndices = [.. origBoneIndices]
+                        };
+                        foreach (var vb in origVertexBuffers)
+                            chunkMesh.VertexBuffers.Add(new FLVER2.VertexBuffer(vb.LayoutIndex));
+                    }
+
+                    chunkMesh.Vertices = chunkVerts;
+                    chunkMesh.FaceSets.Clear();
+                    chunkMesh.FaceSets.Add(new FLVER2.FaceSet(
+                        FLVER2.FaceSet.FSFlags.None,
+                        triangleStrip: false,
+                        cullBackfaces: baseFaceSet.CullBackfaces,
+                        unk06: baseFaceSet.Unk06,
+                        indices: chunkIndices));
+
+                    if (hadBoundingBox)
+                    {
+                        ComputeBounds(chunkVerts, out var cMin, out var cMax);
+                        AssignMeshBounds(flver, chunkMesh, cMin, cMax);
+                    }
+
+                    outputMeshes.Add(chunkMesh);
+                }
+            }
+        }
+
+        flver.Meshes = outputMeshes;
+        return totalTris;
+    }
+
+    public static (bool Success, int RetiledParts, string Message, string Error) RetileSelectedMapPieces(
+        MapEditorView view,
+        MapContainer map,
+        IEnumerable<MsbEntity> selectedParts,
+        float uvScalePerMeter)
+    {
+        if (view?.Project == null || map == null)
+            return (false, 0, "", "No active Elden Ring map or project loaded.");
+
+        var targets = (selectedParts ?? Enumerable.Empty<MsbEntity>())
+            .Where(e => e?.WrappedObject is MSBE.Part.MapPiece)
+            .ToList();
+
+        if (targets.Count == 0)
+            return (false, 0, "", "Select one or more MapPiece entities in the viewport first.");
+
+        var project = view.Project;
+        var mapId = map.Name;
+
+        // Track scales used per model so we only share a retiled model when scales match closely.
+        var modelUsage = new Dictionary<string, List<(MsbEntity Entity, Vector3 Scale)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var obj in map.Objects.OfType<MsbEntity>().Where(EntityHelper.IsPartMapPiece))
+        {
+            if (obj.WrappedObject is not MSBE.Part.MapPiece mp)
+                continue;
+
+            var mName = !string.IsNullOrWhiteSpace(mp.ModelName) ? mp.ModelName.Trim() : obj.ModelName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(mName))
+                continue;
+
+            if (!modelUsage.TryGetValue(mName, out var list))
+            {
+                list = new List<(MsbEntity, Vector3)>();
+                modelUsage[mName] = list;
+            }
+            list.Add((obj, mp.Scale));
+        }
+
+        int retiledCount = 0;
+        var processedModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entity in targets)
+        {
+            var part = (MSBE.Part.MapPiece)entity.WrappedObject;
+            var origModel = !string.IsNullOrWhiteSpace(part.ModelName) ? part.ModelName.Trim() : entity.ModelName?.Trim() ?? "";
+            if (string.IsNullOrEmpty(origModel) || origModel.Length < 2 || origModel[0] is not ('m' or 'M'))
+                continue;
+
+            var origId6 = origModel[1..];
+            var origStem = $"{mapId}_{origId6}";
+            var origVfsPath = ERWorldCreatorConstants.GetMapBndVfsPath(mapId, origId6);
+
+            var rawBytes = TryReadProjectOrVfsBytes(project, origVfsPath);
+            if (rawBytes == null || rawBytes.Length == 0)
+                continue;
+
+            bool needsClone = modelUsage.TryGetValue(origModel, out var users)
+                && users.Any(u => u.Entity != entity && Vector3.Distance(u.Scale, part.Scale) > 0.05f);
+
+            string targetId6 = needsClone ? AllocateNextMapPieceId6(project, map, mapId) : origId6;
+            string targetModel = $"m{targetId6}";
+            string targetStem = $"{mapId}_{targetId6}";
+
+            if (!needsClone && !processedModels.Add(targetModel))
+            {
+                entity.RefreshModel();
+                retiledCount++;
+                continue;
+            }
+
+            var bnd = BND4.Read(rawBytes);
+            var flverFile = bnd.Files.FirstOrDefault(f => f.Name.EndsWith(".flver", StringComparison.OrdinalIgnoreCase));
+            if (flverFile == null)
+                continue;
+
+            var flver = FLVER2.Read(flverFile.Bytes);
+            RetileFlverUvsForWorldScale(flver, part.Scale, uvScalePerMeter);
+            flverFile.Bytes = flver.Write(DCX.Type.None);
+
+            if (needsClone)
+            {
+                flverFile.Name = $@"N:\GR\data\INTERROOT_win64\map\{mapId}\{targetStem}\Model\{targetStem}.flver";
+                part.ModelName = targetModel;
+                entity.ModelName = targetModel;
+            }
+
+            var targetVfsPath = ERWorldCreatorConstants.GetMapBndVfsPath(mapId, targetId6);
+            project.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(targetVfsPath), bnd.Write());
+            RegisterMapPieceEntry(project, targetVfsPath, targetStem);
+
+            var assetDesc = ModelLocator.GetMapModel(project, mapId, targetStem, targetStem);
+            if (assetDesc.IsValid())
+            {
+                ResourceManager.DefaultPool.LoadAsset<FlverResource>(project, assetDesc, new LoadOptions
+                {
+                    JobName = $"Retile MapPiece ({targetStem})",
+                    Types = ResourceType.Flver,
+                    AccessLevel = AccessLevel.AccessGPUOptimizedOnly,
+                    Reload = true
+                });
+            }
+
+            entity.RefreshModel();
+            processedModels.Add(targetModel);
+            retiledCount++;
+        }
+
+        if (retiledCount == 0)
+            return (false, 0, "", "Could not locate any selected MapPiece .mapbnd.dcx files to retile.");
+
+        return (true, retiledCount, $"Retiled UVs for {retiledCount} MapPiece(s) at {uvScalePerMeter:F2} repeats/m.", null);
+    }
+
+    private static byte[] TryReadProjectOrVfsBytes(ProjectEntry project, string vfsPath)
+    {
+        var relPath = ERWorldCreatorConstants.ToProjectRelativePath(vfsPath);
+        if (project.VFS.ProjectFS.FileExists(relPath))
+        {
+            var data = project.VFS.ProjectFS.ReadFile(relPath);
+            if (data is { Length: > 0 })
+                return data.Value.ToArray();
+        }
+
+        if (project.VFS.FS.FileExists(vfsPath))
+        {
+            var data = project.VFS.FS.ReadFile(vfsPath);
+            if (data is { Length: > 0 })
+                return data.Value.ToArray();
+        }
+
+        return null;
+    }
+
+    private static int ChooseDominantBoxAxis(Vector3 normal)
+    {
+        float ax = MathF.Abs(normal.X);
+        float ay = MathF.Abs(normal.Y);
+        float az = MathF.Abs(normal.Z);
+        if (ay >= ax && ay >= az) return 1;
+        return az >= ax ? 2 : 0;
+    }
+
+    private static Vector2 ProjectWorldUv(Vector3 worldPos, int dominantAxis, float uvScale) => dominantAxis switch
+    {
+        1 => new Vector2(worldPos.X * uvScale, worldPos.Z * uvScale),
+        2 => new Vector2(worldPos.X * uvScale, -worldPos.Y * uvScale),
+        _ => new Vector2(worldPos.Z * uvScale, -worldPos.Y * uvScale)
+    };
+
+    private static FLVER.Vertex CloneVertex(FLVER.Vertex src)
+    {
+        var dst = new FLVER.Vertex(src.UVs.Count, src.Colors.Count, src.Tangents.Count)
+        {
+            Position = src.Position,
+            Normal = src.Normal,
+            NormalW = src.NormalW,
+            BoneIndices = src.BoneIndices,
+            BoneWeights = src.BoneWeights
+        };
+        dst.UVs.AddRange(src.UVs);
+        dst.Colors.AddRange(src.Colors);
+        dst.Tangents.AddRange(src.Tangents);
+        return dst;
+    }
+
+    private static FLVER.Vertex LerpVertex(FLVER.Vertex a, FLVER.Vertex b, float t)
+    {
+        var dst = new FLVER.Vertex(a.UVs.Count, a.Colors.Count, a.Tangents.Count)
+        {
+            Position = Vector3.Lerp(a.Position, b.Position, t),
+            Normal = NormalizeOrDefault(Vector3.Lerp(a.Normal, b.Normal, t), Vector3.UnitY),
+            NormalW = a.NormalW,
+            BoneIndices = a.BoneIndices,
+            BoneWeights = a.BoneWeights
+        };
+
+        for (int i = 0; i < a.UVs.Count; i++)
+        {
+            var bUv = i < b.UVs.Count ? b.UVs[i] : a.UVs[i];
+            dst.UVs.Add(Vector3.Lerp(a.UVs[i], bUv, t));
+        }
+
+        for (int i = 0; i < a.Colors.Count; i++)
+        {
+            var cA = a.Colors[i];
+            var cB = i < b.Colors.Count ? b.Colors[i] : cA;
+            dst.Colors.Add(new FLVER.VertexColor(
+                cA.A + (cB.A - cA.A) * t,
+                cA.R + (cB.R - cA.R) * t,
+                cA.G + (cB.G - cA.G) * t,
+                cA.B + (cB.B - cA.B) * t));
+        }
+
+        for (int i = 0; i < a.Tangents.Count; i++)
+        {
+            var tA = a.Tangents[i];
+            var tB = i < b.Tangents.Count ? b.Tangents[i] : tA;
+            var xyz = NormalizeOrDefault(Vector3.Lerp(new Vector3(tA.X, tA.Y, tA.Z), new Vector3(tB.X, tB.Y, tB.Z), t), Vector3.UnitX);
+            dst.Tangents.Add(new Vector4(xyz, tA.W));
+        }
+
+        return dst;
+    }
+
+    private static Vector3 NormalizeOrDefault(Vector3 v, Vector3 fallback) =>
+        v.LengthSquared() > 1e-8f ? Vector3.Normalize(v) : fallback;
+
+    private static void SetPrimaryUv(FLVER.Vertex v, Vector2 uv)
+    {
+        if (v.UVs.Count == 0)
+            v.UVs.Add(new Vector3(uv.X, uv.Y, 0.0f));
+        else
+            v.UVs[0] = new Vector3(uv.X, uv.Y, v.UVs[0].Z);
     }
 }
