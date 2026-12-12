@@ -9,6 +9,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
 using Veldrid.Utilities;
 
 namespace StudioCore.Editors.MapEditor.ERWorldCreator;
@@ -192,8 +194,14 @@ public sealed class ERWorldCreatorTool
     private bool PortRemapTaeSounds = true;
     private bool PortScaffoldParams = true;
     private bool PortAttachAiScript = true;
-    private bool PortSourceLuaIfPresent = true;
-    private bool PortSpawnInActiveMap = false;
+    private Task<Action> PortWork;
+    private CancellationTokenSource PortCancellation;
+    private string PortOperation;
+    private (string Chr, int Npc, int Think, int Goal) PortConflictKey;
+    private ERCharacterIdConflictInfo PortConflict;
+    private long PortConflictExpires;
+    private bool PortSpawnInActiveMap = true;
+    private string PortRepairStatus = "";
     private string PortLastSummary = "";
     private bool PendingFocusScriptEditorTab = false;
     private string LastPortedChrId = "";
@@ -224,6 +232,34 @@ public sealed class ERWorldCreatorTool
     public void Update()
     {
         CollisionOverlay.Update(View);
+        if (PortWork == null) return;
+        if (!Project.IsSelected) PortCancellation.Cancel();
+        if (!PortWork.IsCompleted) return;
+
+        try
+        {
+            var complete = PortWork.GetAwaiter().GetResult();
+            PortCancellation.Token.ThrowIfCancellationRequested();
+            complete();
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "Port operation cancelled. No files published.";
+            StatusIsError = false;
+        }
+        catch (Exception error)
+        {
+            StatusMessage = $"{PortOperation} failed: {error.Message}";
+            PortLastSummary = StatusMessage;
+            StatusIsError = true;
+        }
+        finally
+        {
+            PortWork = null;
+            PortCancellation.Dispose();
+            PortCancellation = null;
+            PortConflict = null;
+        }
     }
 
     public void OnToolWindow()
@@ -1287,6 +1323,7 @@ public sealed class ERWorldCreatorTool
         var opts = new ERAssetPlacementOptions
         {
             Position = pos,
+            WorldSpace = AssetUsePlacementOrb && View.ViewportWindow != null,
             Rotation = Vector3.Zero,
             Scale = Vector3.One,
             UseGridSnap = AssetUseGridSnap,
@@ -1344,6 +1381,8 @@ public sealed class ERWorldCreatorTool
         var finalOpts = new ERAssetPlacementOptions
         {
             Position = dropPos,
+            WorldSpace = true,
+            EnemyDropRay = ray,
             Rotation = dropRot,
             Scale = dropScale,
             UseGridSnap = false,
@@ -1571,6 +1610,7 @@ public sealed class ERWorldCreatorTool
                         ThinkParamId = EnemyThinkParamId,
                         TalkId = EnemyTalkId,
                         Position = spawnPos,
+                        WorldSpace = EnemySpawnAtOrb && View.ViewportWindow != null,
                         Rotation = Vector3.Zero,
                         Scale = Vector3.One,
                         PullDependencies = EnemyPullDependencies
@@ -1578,9 +1618,7 @@ public sealed class ERWorldCreatorTool
 
                     StatusIsError = !enemyRes.Success;
                     StatusMessage = enemyRes.Success ? enemyRes.Summary : (enemyRes.Error ?? "Enemy placement failed.");
-                    EnemyLastSummary = enemyRes.Success
-                        ? $"{enemyRes.PartName} | EntityID={enemyRes.EntityId} | Col={enemyRes.CollisionPartName} | Deps={string.Join(", ", enemyRes.ResolvedDependencies)}"
-                        : (enemyRes.Error ?? "");
+                    EnemyLastSummary = StatusMessage;
                 }
 
                 var selectedEnemies = View.ViewportSelection
@@ -1970,28 +2008,84 @@ public sealed class ERWorldCreatorTool
         };
     }
 
+    private void StartPortWork(string operation, Func<CancellationToken, Action> prepare)
+    {
+        if (PortWork != null) return;
+        PortLastSummary = LastPortedLuaVfsPath = "";
+        PortOperation = operation;
+        StatusIsError = false;
+        StatusMessage = $"{operation}…";
+        PortCancellation = new CancellationTokenSource();
+        var token = PortCancellation.Token;
+        PortWork = Task.Run(() => prepare(token), token);
+    }
+
+    public void CancelPendingPort()
+    {
+        if (PortWork == null) return;
+        PortCancellation.Cancel();
+        var cancellation = PortCancellation;
+        _ = PortWork.ContinueWith(t =>
+        {
+            _ = t.Exception;
+            cancellation.Dispose();
+        }, TaskScheduler.Default);
+        PortWork = null;
+        PortCancellation = null;
+    }
+
     private void DrawCrossGamePortTab()
     {
-        if (ImGui.CollapsingHeader("5A. Source Game Indexer (DS3 & Nightreign -> Elden Ring)##erPort5A", ImGuiTreeNodeFlags.DefaultOpen))
+        if (PortWork != null)
         {
-            ImGui.TextUnformatted("Source Game:");
-            ImGui.SameLine();
-            if (ImGui.RadioButton("Dark Souls 3 (DS3)##erPortSrcDs3", PortSourceGame == ERPortSourceGame.DS3))
-                PortSourceGame = ERPortSourceGame.DS3;
-            ImGui.SameLine();
-            if (ImGui.RadioButton("Elden Ring: Nightreign (NR)##erPortSrcNr", PortSourceGame == ERPortSourceGame.Nightreign))
-                PortSourceGame = ERPortSourceGame.Nightreign;
+            GUI.WrappedText($"{PortOperation}…");
+            if (ImGui.Button("Cancel##erCancelPort"))
+                PortCancellation.Cancel();
+            return;
+        }
 
-            ImGui.InputText("Source Game / Unpacked Folder##erPortDir", ref PortSourceDirectory, 512);
+        if (ImGui.CollapsingHeader("5A. Source game##erPort5A", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            var previous = PortSourceGame;
+            bool inlineSources = ImGui.GetContentRegionAvail().X >= ImGui.GetFontSize() * 25;
+            if (ImGui.RadioButton("Dark Souls 3##erPortSrcDs3", PortSourceGame == ERPortSourceGame.DS3))
+                PortSourceGame = ERPortSourceGame.DS3;
+            if (inlineSources) ImGui.SameLine();
+            if (ImGui.RadioButton("Nightreign##erPortSrcNr", PortSourceGame == ERPortSourceGame.Nightreign))
+                PortSourceGame = ERPortSourceGame.Nightreign;
+            if (inlineSources) ImGui.SameLine();
+            if (ImGui.RadioButton("Sekiro##erPortSrcSdt", PortSourceGame == ERPortSourceGame.Sekiro))
+                PortSourceGame = ERPortSourceGame.Sekiro;
+
+            GUI.WrappedText("Game or unpacked folder");
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.InputText("##erPortDir", ref PortSourceDirectory, 512) || previous != PortSourceGame)
+            {
+                PortIndexResult = null;
+                SelectedPortCandidate = null;
+                PortLastSummary = "";
+            }
             if (ImGui.Button("Scan Source Folder##erPortScanBtn", new Vector2(-1, 0)))
             {
-                PortIndexResult = ERCrossGameSourceIndexer.ScanSourceDirectory(PortSourceGame, PortSourceDirectory);
+                var game = PortSourceGame;
+                var folder = PortSourceDirectory.Trim().Trim('"');
+                PortIndexResult = null;
                 SelectedPortCandidate = null;
-                StatusIsError = !PortIndexResult.Success;
-                StatusMessage = PortIndexResult.Success
-                    ? $"Indexed {PortIndexResult.SourceGame}: {PortIndexResult.CharacterCount} Characters, {PortIndexResult.PropCount} Props/Assets, {PortIndexResult.MapPieceCount} Map Pieces."
-                    : (PortIndexResult.Error ?? "Source scan failed.");
+                StartPortWork("Scanning " + game, token =>
+                {
+                    var index = ERCrossGameSourceIndexer.ScanSourceDirectory(game, folder, token);
+                    return () =>
+                    {
+                        PortIndexResult = index;
+                        StatusIsError = !index.Success;
+                        StatusMessage = index.Success ? $"Indexed {game}: {index.Candidates.Count} candidates." : index.Error;
+                        PortLastSummary = string.Join(Environment.NewLine, index.Warnings);
+                    };
+                });
             }
+
+            if (PortIndexResult is { Success: false })
+                GUI.WrappedTextColored(UI.Current.ImGui_Invalid_Text_Color, PortIndexResult.Error);
 
             if (PortIndexResult != null && PortIndexResult.Success)
             {
@@ -2037,69 +2131,75 @@ public sealed class ERWorldCreatorTool
                             {
                                 var curConflict = ERCrossGameCharacterPortService.CheckTargetChrIdConflict(
                                     Project, PortTargetChrId, PortTargetNpcParamId, PortTargetThinkParamId, PortTargetBattleGoalId);
-                                if (curConflict.IsVanillaCharacter || (curConflict.ExistsInProject && !PortAllowOverwriteExistingId))
+                                if (curConflict.IsVanillaCharacter || ((curConflict.ExistsInProject || curConflict.ParamRowExists) && !PortAllowOverwriteExistingId))
                                 {
                                     ApplyNextFreeCustomChrAllocation();
                                 }
                             }
                         }
                     }
-                    ImGui.EndChild();
                 }
+                ImGui.EndChild();
             }
         }
 
         GUI.Spacer();
 
-        if (ImGui.CollapsingHeader("5B. Static Prop / MapPiece -> Collision-Ready ER AEG##erPort5B", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("5B. Static asset (AEG)##erPort5B", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            ImGui.InputText("Target ER AEG ID##erPortAegId", ref PortTargetAegId, 32);
-            ImGui.Checkbox("Bake Havok 2018 hknp Collision (.geomhkxbnd.dcx)##erPortBakeCol", ref PortBakeAegCollision);
+            GUI.WrappedText("Target ER AEG ID");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputText("##erPortAegId", ref PortTargetAegId, 32);
+            ImGui.Checkbox("Bake hknp collision##erPortBakeCol", ref PortBakeAegCollision);
             if (PortBakeAegCollision)
             {
                 var surfLabels = ERWorldCreatorConstants.CollisionSurfacePresets.Select(s => s.Name).ToArray();
-                ImGui.Combo("Surface Material##erPortSurf", ref PortSurfacePresetIndex, surfLabels, surfLabels.Length);
+                GUI.WrappedText("Surface Material");
+                ImGui.SetNextItemWidth(-1);
+                ImGui.Combo("##erPortSurf", ref PortSurfacePresetIndex, surfLabels, surfLabels.Length);
             }
 
             if (SelectedPortCandidate == null || SelectedPortCandidate.Kind == ERPortAssetKind.Character)
             {
                 GUI.WrappedTextColored(UI.Current.ImGui_Default_Text_Color, "Select a Prop/Asset or MapPiece candidate above to port it into Elden Ring as a collision-ready AEG.");
             }
-            else if (ImGui.Button($"Port '{SelectedPortCandidate.Id}' -> {PortTargetAegId}##erPortStaticBtn", new Vector2(-1, 0)))
+            else if (ImGui.Button($"Port to {PortTargetAegId}##erPortStaticBtn", new Vector2(-1, 0)))
             {
-                try
+                var candidate = SelectedPortCandidate;
+                var folder = PortIndexResult.SourceDirectory;
+                var target = PortTargetAegId;
+                var bake = PortBakeAegCollision;
+                var surf = ERWorldCreatorConstants.CollisionSurfacePresets[
+                    Math.Clamp(PortSurfacePresetIndex, 0, ERWorldCreatorConstants.CollisionSurfacePresets.Length - 1)];
+                StartPortWork("Converting " + candidate.Id, token =>
                 {
-                    using var mount = ERCrossGameSourceMount.Open(PortSourceGame, PortSourceDirectory);
-                    var bytes = mount.ReadFileBytes(SelectedPortCandidate.PrimaryVfsPath);
-                    var surf = ERWorldCreatorConstants.CollisionSurfacePresets[
-                        Math.Clamp(PortSurfacePresetIndex, 0, ERWorldCreatorConstants.CollisionSurfacePresets.Length - 1)];
-
-                    var portRes = ERCrossGameFlverMaterialConverter.PortStaticAssetAsErAeg(
-                        Project, PortSourceGame, bytes, PortTargetAegId, PortBakeAegCollision, surf);
-
-                    StatusIsError = !portRes.Success;
-                    StatusMessage = portRes.Success ? portRes.Summary : (portRes.Error ?? "Asset port failed.");
-                    PortLastSummary = portRes.Success
-                        ? $"AEG: {portRes.GeomBndVfsPath}\nHi HKX: {portRes.GeomHkxHiVfsPath}\nLo HKX: {portRes.GeomHkxLoVfsPath}"
-                        : (portRes.Error ?? "");
-
-                    if (portRes.Success)
-                        AssetCatalog.StartBackgroundIndex(Project);
-                }
-                catch (Exception ex)
-                {
-                    StatusIsError = true;
-                    StatusMessage = $"Asset port failed: {ex.Message}";
-                }
+                    using var mount = ERCrossGameSourceMount.Open(candidate.SourceGame, folder, token);
+                    var bytes = mount.ReadFileBytes(candidate.PrimaryVfsPath);
+                    Action finish = null;
+                    var port = ERCrossGameFlverMaterialConverter.PortStaticAssetAsErAeg(
+                        Project, candidate.SourceGame, bytes, target, bake, surf, mount, action => finish = action, token);
+                    return () =>
+                    {
+                        finish?.Invoke();
+                        StatusIsError = !port.Success;
+                        StatusMessage = port.Success ? port.Summary : port.Error;
+                        PortLastSummary = string.Join(Environment.NewLine, new[] { StatusMessage, port.GeomBndVfsPath,
+                            port.TextureVfsPath, port.GeomHkxHiVfsPath, port.GeomHkxLoVfsPath }
+                            .Concat(port.Warnings).Concat(port.Notes).Where(p => !string.IsNullOrWhiteSpace(p)));
+                        if (port.Success)
+                            AssetCatalog.StartBackgroundIndex(Project, refreshPending: true);
+                    };
+                });
             }
         }
 
         GUI.Spacer();
 
-        if (ImGui.CollapsingHeader("5C. Separate-ID Enemy & Boss Porting (Never Replaces Vanilla)##erPort5C", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("5C. Enemy or boss##erPort5C", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            ImGui.InputText("Target ER ChrID##erPortTargetChr", ref PortTargetChrId, 16);
-            ImGui.SameLine();
+            GUI.WrappedText("Target ER ChrID");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputText("##erPortTargetChr", ref PortTargetChrId, 16);
             if (ImGui.SmallButton("Derive IDs##erPortDeriveIds"))
             {
                 if (int.TryParse((PortTargetChrId ?? "").Trim().TrimStart('c', 'C'), out int cNum))
@@ -2109,91 +2209,129 @@ public sealed class ERWorldCreatorTool
                     PortTargetBattleGoalId = cNum * 100;
                 }
             }
-            ImGui.SameLine();
+            if (ImGui.GetContentRegionAvail().X >= ImGui.GetFontSize() * 19) ImGui.SameLine();
             if (ImGui.SmallButton("Auto Next Free ID##erPortNextFreeId"))
             {
                 ApplyNextFreeCustomChrAllocation();
             }
 
-            var idConflict = ERCrossGameCharacterPortService.CheckTargetChrIdConflict(
-                Project, PortTargetChrId, PortTargetNpcParamId, PortTargetThinkParamId, PortTargetBattleGoalId);
-            var idColor = (idConflict.IsVanillaCharacter || (idConflict.ExistsInProject && !PortAllowOverwriteExistingId))
+            var key = (PortTargetChrId, PortTargetNpcParamId, PortTargetThinkParamId, PortTargetBattleGoalId);
+            if (PortConflict == null || key != PortConflictKey || Environment.TickCount64 >= PortConflictExpires)
+            {
+                PortConflictKey = key;
+                PortConflictExpires = Environment.TickCount64 + 2000;
+                PortConflict = ERCrossGameCharacterPortService.CheckTargetChrIdConflict(
+                    Project, PortTargetChrId, PortTargetNpcParamId, PortTargetThinkParamId, PortTargetBattleGoalId);
+            }
+            var idConflict = PortConflict;
+            var idColor = (idConflict.IsVanillaCharacter || ((idConflict.ExistsInProject || idConflict.ParamRowExists) && !PortAllowOverwriteExistingId))
                 ? UI.Current.ImGui_Invalid_Text_Color
                 : UI.Current.ImGui_AliasName_Text;
             GUI.WrappedTextColored(idColor, idConflict.Message);
 
-            ImGui.InputInt("Target NpcParamID##erPortNpcParam", ref PortTargetNpcParamId);
-            ImGui.InputInt("Target ThinkParamID##erPortThinkParam", ref PortTargetThinkParamId);
-            ImGui.InputInt("Target BattleGoalID##erPortBattleGoal", ref PortTargetBattleGoalId);
-            ImGui.Checkbox("Allow Overwrite Existing Custom ID (never replaces vanilla)##erPortAllowOverwrite", ref PortAllowOverwriteExistingId);
+            GUI.WrappedText("Target NpcParamID");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputInt("##erPortNpcParam", ref PortTargetNpcParamId);
+            GUI.WrappedText("Target ThinkParamID");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputInt("##erPortThinkParam", ref PortTargetThinkParamId);
+            GUI.WrappedText("Target BattleGoalID");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputInt("##erPortBattleGoal", ref PortTargetBattleGoalId);
+            ImGui.Checkbox("Overwrite custom ID##erPortAllowOverwrite", ref PortAllowOverwriteExistingId);
 
             var tmplLabels = ERCrossGameCharacterPortService.DefaultParamTemplates.Select(t => t.Name).ToArray();
-            ImGui.Combo("Param Starter Template##erPortParamTmpl", ref PortParamTemplateIndex, tmplLabels, tmplLabels.Length);
+            GUI.WrappedText("Param Starter Template");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.Combo("##erPortParamTmpl", ref PortParamTemplateIndex, tmplLabels, tmplLabels.Length);
 
-            ImGui.Checkbox("Upgrade Havok Skeleton & Anims (hk2014/NR -> hk2018)##erPortUpgHk", ref PortUpgradeHavok);
-            ImGui.Checkbox("Remap TAE to ER (TAEFormat.SDT)##erPortRemapTae", ref PortRemapTae);
+            ImGui.Checkbox("Upgrade to Havok 2018##erPortUpgHk", ref PortUpgradeHavok);
+            if (!PortUpgradeHavok) PortRemapTae = false;
+            ImGui.BeginDisabled(!PortUpgradeHavok);
+            ImGui.Checkbox("Remap TAE to ER##erPortRemapTae", ref PortRemapTae);
             if (PortRemapTae)
             {
-                ImGui.Checkbox("Strip Incompatible TAE Events##erPortStripTae", ref PortStripIncompatibleTae);
-                ImGui.Checkbox("Remap TAE Sounds to Safe ER Fallback##erPortSndTae", ref PortRemapTaeSounds);
+                ImGui.Checkbox("Strip invalid events##erPortStripTae", ref PortStripIncompatibleTae);
+                ImGui.Checkbox("Use ER sound fallback##erPortSndTae", ref PortRemapTaeSounds);
             }
-            ImGui.Checkbox("Scaffold NpcParam / NpcThinkParam / BehaviorParam / AtkParam_Npc##erPortScafParams", ref PortScaffoldParams);
-            ImGui.Checkbox("Attach Standalone Lua 5.0 AI Battle Goal (.luabnd.dcx)##erPortAttachAi", ref PortAttachAiScript);
-            ImGui.Checkbox("Spawn Ported Enemy in Active Map##erPortSpawnMap", ref PortSpawnInActiveMap);
+            ImGui.EndDisabled();
+            if (!PortRemapTae) PortScaffoldParams = PortAttachAiScript = false;
+            ImGui.BeginDisabled(!PortRemapTae);
+            ImGui.Checkbox("Create enemy params##erPortScafParams", ref PortScaffoldParams);
+            if (PortScaffoldParams) PortAttachAiScript = true;
+            ImGui.BeginDisabled(PortScaffoldParams);
+            ImGui.Checkbox("Attach Lua 5.0 goal##erPortAttachAi", ref PortAttachAiScript);
+            ImGui.EndDisabled();
+            ImGui.BeginDisabled(!PortScaffoldParams);
+            ImGui.Checkbox("Spawn in active map##erPortSpawnMap", ref PortSpawnInActiveMap);
+            ImGui.EndDisabled();
+            ImGui.EndDisabled();
+            if (PortScaffoldParams)
+                GUI.WrappedText("Saves the new rows to regulation.bin and generates a matching ER battle goal. Open Param Editor first.");
+            if (PortScaffoldParams && PortSpawnInActiveMap)
+                GUI.WrappedText("Places the enemy on the floor at the orb, or repairs existing placements on overwrite. Automatically saves a clean map. Uncheck for export only.");
 
             if (SelectedPortCandidate == null || SelectedPortCandidate.Kind != ERPortAssetKind.Character)
             {
                 GUI.WrappedTextColored(UI.Current.ImGui_Default_Text_Color, "Select a Character candidate above to port it into Elden Ring as a standalone custom ID.");
             }
-            else if (ImGui.Button($"One-Click Port '{SelectedPortCandidate.Id}' -> {PortTargetChrId} (Goal {PortTargetBattleGoalId})##erPortChrBtn", new Vector2(-1, 0)))
+            else if (ImGui.Button($"Port {SelectedPortCandidate.Id} to {PortTargetChrId}##erPortChrBtn", new Vector2(-1, 0)))
             {
                 var tmpl = ERCrossGameCharacterPortService.DefaultParamTemplates[
                     Math.Clamp(PortParamTemplateIndex, 0, ERCrossGameCharacterPortService.DefaultParamTemplates.Length - 1)];
 
-                var spawnPos = View.ViewportWindow != null ? View.ViewportWindow.GetPlacementPosition() : new Vector3(0f, 0f, 6f);
-                var chrRes = ERCrossGameCharacterPortService.PortEnemyToEldenRing(
-                    Project,
-                    new ERCharacterPortRequest
-                    {
-                        SourceGame = PortSourceGame,
-                        SourceDirectory = PortSourceDirectory,
-                        SourceChrId = SelectedPortCandidate.Id,
-                        TargetChrId = PortTargetChrId,
-                        TargetNpcParamId = PortTargetNpcParamId,
-                        TargetThinkParamId = PortTargetThinkParamId,
-                        TargetBattleGoalId = PortTargetBattleGoalId,
-                        AllowOverwriteExistingId = PortAllowOverwriteExistingId,
-                        AllowReplaceVanillaId = false,
-                        ParamTemplate = tmpl,
-                        UpgradeHavokSkeletonAndAnims = PortUpgradeHavok,
-                        RemapTae = PortRemapTae,
-                        TaeOptions = new ERTaeRemapOptions
-                        {
-                            StripIncompatibleEvents = PortStripIncompatibleTae,
-                            RemapSoundsToFallback = PortRemapTaeSounds
-                        },
-                        ScaffoldParams = PortScaffoldParams,
-                        AttachAiScript = PortAttachAiScript,
-                        PortSourceLuaIfPresent = PortSourceLuaIfPresent,
-                        SpawnInActiveMap = PortSpawnInActiveMap,
-                        SpawnPosition = spawnPos
-                    },
-                    View,
-                    View.Selection.SelectedMapContainer);
-
-                StatusIsError = !chrRes.Success;
-                StatusMessage = chrRes.Success ? chrRes.Summary : (chrRes.Error ?? "Character port failed.");
-                PortLastSummary = chrRes.Success
-                    ? $"Chr: {chrRes.ChrBndVfsPath} (Target {chrRes.TargetChrId})\nAni: {chrRes.AniBndVfsPath}\nBeh: {chrRes.BehBndVfsPath}\nHKS: {chrRes.HksVfsPath}\nTex: {chrRes.TexBndVfsPath}\nLua: {chrRes.LuaBndVfsPath} (Goal {chrRes.TargetBattleGoalId}, BehVar {chrRes.TargetBehaviorVariationId})"
-                    : (chrRes.Error ?? "");
-
-                if (chrRes.Success)
+                var spawnPos = View.ViewportWindow?.GetPlacementPosition() ?? Vector3.Zero;
+                var request = new ERCharacterPortRequest
                 {
-                    LastPortedChrId = chrRes.TargetChrId;
-                    LastPortedLuaVfsPath = chrRes.LuaBndVfsPath ?? "";
-                    RefreshPortedCharacterProfile(chrRes.TargetChrId);
-                    ApplyNextFreeCustomChrAllocation();
-                }
+                    SourceGame = PortSourceGame,
+                    SourceDirectory = PortIndexResult.SourceDirectory,
+                    SourceChrId = SelectedPortCandidate.Id,
+                    TargetChrId = PortTargetChrId,
+                    TargetNpcParamId = PortTargetNpcParamId,
+                    TargetThinkParamId = PortTargetThinkParamId,
+                    TargetBattleGoalId = PortTargetBattleGoalId,
+                    AllowOverwriteExistingId = PortAllowOverwriteExistingId,
+                    AllowReplaceVanillaId = false,
+                    ParamTemplate = tmpl,
+                    UpgradeHavokSkeletonAndAnims = PortUpgradeHavok,
+                    RemapTae = PortRemapTae,
+                    TaeOptions = new ERTaeRemapOptions
+                    {
+                        StripIncompatibleEvents = PortStripIncompatibleTae,
+                        RemapSoundsToFallback = PortRemapTaeSounds
+                    },
+                    ScaffoldParams = PortScaffoldParams,
+                    AttachAiScript = PortAttachAiScript,
+                    SpawnInActiveMap = PortScaffoldParams && PortSpawnInActiveMap,
+                    SpawnPosition = spawnPos
+                };
+                var map = View.Selection.SelectedMapContainer;
+                StartPortWork("Converting " + request.SourceChrId, token =>
+                {
+                    Action finish = null;
+                    var port = ERCrossGameCharacterPortService.PortEnemyToEldenRing(
+                        Project, request, View, map, action => finish = action, token);
+                    return () =>
+                    {
+                        finish?.Invoke();
+                        StatusIsError = !port.Success;
+                        StatusMessage = port.Success ? port.Summary : port.Error;
+                        var stats = port.TaeStats;
+                        PortLastSummary = string.Join(Environment.NewLine, new[] { StatusMessage,
+                            $"TAE: {stats.KeptEventCount} retained, {stats.StrippedEventCount} stripped, {stats.RemappedSoundCount} sounds and {stats.RemappedVfxCount} effects remapped.",
+                            port.ChrBndVfsPath, port.AniBndVfsPath, port.BehBndVfsPath, port.HksVfsPath,
+                            port.TexBndVfsPath, port.LuaBndVfsPath }
+                            .Concat(port.Warnings).Concat(port.Notes).Where(p => !string.IsNullOrWhiteSpace(p)));
+                        if (port.Success)
+                        {
+                            LastPortedChrId = port.TargetChrId;
+                            LastPortedLuaVfsPath = port.LuaBndVfsPath;
+                            AssetCatalog.StartBackgroundIndex(Project, refreshPending: true);
+                            RefreshPortedCharacterProfile(port.TargetChrId);
+                            ApplyNextFreeCustomChrAllocation();
+                        }
+                    };
+                });
             }
         }
 
@@ -2213,7 +2351,14 @@ public sealed class ERWorldCreatorTool
 
     private void ApplyNextFreeCustomChrAllocation()
     {
-        var alloc = ERCrossGameCharacterPortService.AllocateNextFreeCustomChrId(Project);
+        ERCharacterIdAllocation alloc;
+        try { alloc = ERCrossGameCharacterPortService.AllocateNextFreeCustomChrId(Project); }
+        catch (InvalidOperationException ex)
+        {
+            StatusMessage = ex.Message;
+            StatusIsError = true;
+            return;
+        }
         PortTargetChrId = alloc.ChrId;
         PortTargetNpcParamId = alloc.NpcParamId;
         PortTargetThinkParamId = alloc.ThinkParamId;
@@ -2251,6 +2396,7 @@ public sealed class ERWorldCreatorTool
 
     private void RefreshPortedCharacterProfile(string selectChrId = null)
     {
+        PortRepairStatus = "";
         PortedChrList = ERCharacterAttackScriptService.ListPortedProjectCharacters(Project);
         if (PortedChrList.Count == 0)
         {
@@ -2304,6 +2450,7 @@ public sealed class ERWorldCreatorTool
         var chrArr = PortedChrList.ToArray();
         if (ImGui.Combo("Ported Character##erCustChrCombo", ref SelectedPortedChrIndex, chrArr, chrArr.Length))
         {
+            PortRepairStatus = "";
             ActivePortedProfile = ERCharacterAttackScriptService.InspectPortedCharacter(Project, chrArr[SelectedPortedChrIndex]);
             SelectedAttackAnimIndex = 0;
         }
@@ -2312,6 +2459,25 @@ public sealed class ERWorldCreatorTool
             return;
 
         var prof = ActivePortedProfile;
+        if (View.Selection.SelectedMapContainer is { } repairMap)
+        {
+            if (ImGui.Button($"Repair {prof.ChrId} spawns##erRepairSpawn", new Vector2(-1, 0)))
+            {
+                try
+                {
+                    PortRepairStatus = ERPortPlacement.Repair(View, repairMap, prof.ChrId);
+                    StatusIsError = false;
+                }
+                catch (Exception ex)
+                {
+                    PortRepairStatus = $"Cannot verify {prof.ChrId} in {repairMap.Name}. {ex.Message}";
+                    StatusIsError = true;
+                }
+                StatusMessage = PortRepairStatus;
+            }
+            GUI.WrappedText($"Checks existing placements in {repairMap.Name} without moving them. Saves automatically if the map has no other edits.");
+            if (PortRepairStatus.Length != 0) GUI.WrappedText(PortRepairStatus);
+        }
         GUI.WrappedText($"Separate IDs -> Chr: {prof.ChrId} | NpcParam: {prof.NpcParamId} | ThinkParam: {prof.ThinkParamId} | BattleGoal: {prof.BattleGoalId} | BehVar: {prof.BehaviorVariationId}");
         GUI.WrappedText($"Scripts -> Lua AI: {(string.IsNullOrEmpty(prof.LuaBndVfsPath) ? "<missing>" : prof.LuaBndVfsPath)} | HKS: {(string.IsNullOrEmpty(prof.HksVfsPath) ? "<template>" : prof.HksVfsPath)}");
 

@@ -1,3 +1,6 @@
+using Andre.IO.VFS;
+using Havok;
+using Havok.Files;
 using SoulsFormats;
 using StudioCore.Application;
 using StudioCore.Editors.Common;
@@ -8,6 +11,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace StudioCore.Editors.MapEditor.ERWorldCreator;
 
@@ -16,6 +21,7 @@ public sealed class ERAssetPortResult
     public bool Success { get; set; }
     public string TargetAegId { get; set; } = "";
     public string GeomBndVfsPath { get; set; } = "";
+    public string TextureVfsPath { get; set; } = "";
     public string GeomHkxHiVfsPath { get; set; } = "";
     public string GeomHkxLoVfsPath { get; set; } = "";
     public int ConvertedMeshCount { get; set; }
@@ -29,7 +35,7 @@ public sealed class ERAssetPortResult
 }
 
 /// <summary>
-/// Milestone 5 (M5.2 / M5.3 / M5.4): Converts Dark Souls 3 & Nightreign FLVER2 models to Elden Ring
+/// Milestone 5 (M5.2 / M5.3 / M5.4): Converts Dark Souls 3, Sekiro & Nightreign FLVER2 models to Elden Ring
 /// FLVER2 (0x2001A + SkeletonSet + normalized skinning/bounds), remaps DS3 .mtd / NR .matbin materials
 /// to ER .matbin presets, repacks textures into ER TPF/TEXBND (DCX_DFLT), and wraps static props/map pieces
 /// as collision-ready Elden Ring AEG assets (.geombnd.dcx + _h/_l.geomhkxbnd.dcx).
@@ -61,8 +67,9 @@ public static class ERCrossGameFlverMaterialConverter
         source.Header.Unicode = true;
         if (source.Header.Unk68 == 0)
             source.Header.Unk68 = 4;
-        if (isSkinnedCharacter)
-            source.Header.Unk5D = 2;
+        source.Header.Unk5D = 2;
+        var nodeWorlds = GetNodeWorldTransforms(source);
+        RepairChildLinks(source.Nodes, notes);
 
         if (origVer != ERWorldCreatorConstants.ErFlverVersion)
             notes.Add($"Upgraded FLVER2 version 0x{origVer:X} -> 0x{ERWorldCreatorConstants.ErFlverVersion:X}.");
@@ -76,7 +83,7 @@ public static class ERCrossGameFlverMaterialConverter
         }
 
         // Sanitize GXLists & Material.GXIndex references
-        if (sourceGame == ERPortSourceGame.DS3)
+        if (sourceGame is ERPortSourceGame.DS3 or ERPortSourceGame.Sekiro)
         {
             source.GXLists.Clear();
             if (isSkinnedCharacter)
@@ -84,13 +91,13 @@ public static class ERCrossGameFlverMaterialConverter
                 source.GXLists.Add(CreateStandardErChrGxList());
                 foreach (var mat in source.Materials)
                     mat.GXIndex = 0;
-                notes.Add("Replaced DS3 GXLists with ER GX00 (unk04=102) and assigned Material.GXIndex = 0.");
+                notes.Add($"Replaced {sourceGame} GXLists with ER GX00 (unk04=102) and assigned Material.GXIndex = 0.");
             }
             else
             {
                 foreach (var mat in source.Materials)
                     mat.GXIndex = -1;
-                notes.Add("Cleared DS3 GXLists and reset Material.GXIndex = -1 for ER MATBIN compatibility.");
+                notes.Add($"Cleared {sourceGame} GXLists and reset Material.GXIndex = -1 for ER MATBIN compatibility.");
             }
         }
         else
@@ -117,14 +124,35 @@ public static class ERCrossGameFlverMaterialConverter
         for (int mIdx = 0; mIdx < source.Meshes.Count; mIdx++)
         {
             var mesh = source.Meshes[mIdx];
-            bool meshIsSkinned = isSkinnedCharacter && (mesh.UseBoneWeights || MeshHasSkinningBuffer(source, mesh));
-            mesh.UseBoneWeights = meshIsSkinned;
+            // FLVER2.Dynamic is authoritative. Rigid meshes can share layouts with skinned ones.
+            bool meshIsSkinned = mesh.UseBoneWeights;
+            if (mesh.NodeIndex >= source.Nodes.Count || mesh.NodeIndex < -1)
+                throw new InvalidDataException($"Mesh[{mIdx}] references missing node {mesh.NodeIndex}.");
 
-            if (mesh.NodeIndex >= source.Nodes.Count)
-                mesh.NodeIndex = -1;
+            if (mesh.VertexBuffers.Any(vb => (uint)vb.LayoutIndex >= (uint)source.BufferLayouts.Count))
+                throw new InvalidDataException($"Mesh[{mIdx}] has an invalid vertex layout reference.");
+            foreach (var face in mesh.FaceSets)
+            {
+                bool allowRestart = face.TriangleStrip && mesh.Vertices.Count < ushort.MaxValue;
+                if ((!face.TriangleStrip && face.Indices.Count % 3 != 0) ||
+                    face.Indices.Any(i => (uint)i >= (uint)mesh.Vertices.Count && !(allowRestart && i == ushort.MaxValue)))
+                    throw new InvalidDataException($"Mesh[{mIdx}] has invalid triangle indices.");
+            }
+
+            bool normalW = UsesNormalW(source, mesh);
+            if (meshIsSkinned)
+            {
+                var semantics = mesh.VertexBuffers.SelectMany(b => source.BufferLayouts[b.LayoutIndex])
+                    .Select(m => m.Semantic).ToHashSet();
+                if (!semantics.Contains(FLVER.LayoutSemantic.BoneIndices) ||
+                    !semantics.Contains(FLVER.LayoutSemantic.BoneWeights) || nodeWorlds.Length == 0)
+                    throw new InvalidDataException($"Mesh[{mIdx}] needs bones and both skinning streams.");
+                if (!isSkinnedCharacter)
+                    notes.Add($"Mesh[{mIdx}] exported as a static prop in its bind pose.");
+            }
 
             int maxBoneIndex = Math.Max(0, source.Nodes.Count - 1);
-            bool hasLocalBoneIndices = meshIsSkinned && source.Nodes.Count > 0 && mesh.BoneIndices.Count > 0;
+            bool hasLocalBoneIndices = (meshIsSkinned || normalW) && mesh.BoneIndices.Count > 0;
             int maxResolvedBoneIndex = 0;
 
             Vector3 meshMin = new(float.MaxValue);
@@ -132,17 +160,35 @@ public static class ERCrossGameFlverMaterialConverter
 
             foreach (var v in mesh.Vertices)
             {
+                var position = v.Position;
+                if (!meshIsSkinned)
+                {
+                    int node = normalW ? v.NormalW : mesh.NodeIndex;
+                    if (hasLocalBoneIndices && (uint)node < (uint)mesh.BoneIndices.Count)
+                        node = mesh.BoneIndices[node];
+                    if (normalW)
+                    {
+                        if (node is < 0 or > 255 || (nodeWorlds.Length > 0 && node >= nodeWorlds.Length))
+                            throw new InvalidDataException($"Mesh[{mIdx}] rigid node {node} cannot be addressed by NormalW.");
+                        v.NormalW = node;
+                    }
+                    // Rigid positions stay node-relative in FLVER. Bounds, like collision, are in model space.
+                    if ((uint)node < (uint)nodeWorlds.Length)
+                        position = Vector3.Transform(position, nodeWorlds[node]);
+                }
+                if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+                    throw new InvalidDataException($"Mesh[{mIdx}] has non-finite vertex coordinates or node transforms.");
                 hasAnyVert = true;
-                meshMin = Vector3.Min(meshMin, v.Position);
-                meshMax = Vector3.Max(meshMax, v.Position);
-                globalMin = Vector3.Min(globalMin, v.Position);
-                globalMax = Vector3.Max(globalMax, v.Position);
+                meshMin = Vector3.Min(meshMin, position);
+                meshMax = Vector3.Max(meshMax, position);
+                globalMin = Vector3.Min(globalMin, position);
+                globalMax = Vector3.Max(globalMax, position);
 
                 if (meshIsSkinned && source.Nodes.Count > 0)
                 {
                     var bi = v.BoneIndices;
                     var bw = v.BoneWeights;
-                    float sum = 0f;
+                    double sum = 0;
                     bool modified = false;
 
                     for (int k = 0; k < 4; k++)
@@ -174,24 +220,26 @@ public static class ERCrossGameFlverMaterialConverter
                             bw[k] = 0f;
                             modified = true;
                         }
-                        if (bw[k] < 0f || float.IsNaN(bw[k]))
+                        if (!float.IsFinite(bw[k]) || bw[k] <= 0f)
                         {
+                            modified |= bi[k] != 0 || bw[k] != 0;
+                            bi[k] = 0;
                             bw[k] = 0f;
-                            modified = true;
                         }
                         sum += bw[k];
                     }
 
                     if (sum <= 1e-5f)
                     {
-                        bi[0] = 0;
+                        bi[0] = hasLocalBoneIndices && (uint)mesh.BoneIndices[0] < (uint)nodeWorlds.Length
+                            ? mesh.BoneIndices[0] : Math.Max(0, mesh.NodeIndex);
                         bw[0] = 1.0f;
                         bw[1] = bw[2] = bw[3] = 0f;
                         modified = true;
                     }
-                    else if (MathF.Abs(sum - 1.0f) > 0.01f)
+                    else if (Math.Abs(sum - 1.0) > 1e-6)
                     {
-                        float inv = 1.0f / sum;
+                        float inv = (float)(1.0 / sum);
                         bw[0] *= inv;
                         bw[1] *= inv;
                         bw[2] *= inv;
@@ -226,8 +274,8 @@ public static class ERCrossGameFlverMaterialConverter
 
             if (maxResolvedBoneIndex > 255)
             {
-                UpgradeBoneIndicesLayoutToShort4(source, mesh);
-                notes.Add($"Mesh[{mIdx}]: upgraded BoneIndices layout UByte4 -> Short4 (max bone {maxResolvedBoneIndex}).");
+                UpgradeBoneIndicesLayoutToUShort4(source, mesh);
+                notes.Add($"Mesh[{mIdx}]: upgraded BoneIndices layout -> UShort4 (max bone {maxResolvedBoneIndex}).");
             }
 
             if (mesh.Vertices.Count == 0)
@@ -237,31 +285,11 @@ public static class ERCrossGameFlverMaterialConverter
             }
 
             mesh.BoundingBox ??= new FLVER2.Mesh.BoundingBoxes();
-            if (isSkinnedCharacter)
-            {
-                // ER 0x2001A character Mesh.BoundingBox uses OBB layout:
-                // Min = positive half-extents, Max = Euler rotation (radians), Unk = center.
-                if (mesh.Vertices.Count == 0)
-                {
-                    mesh.BoundingBox.Min = Vector3.Zero;
-                    mesh.BoundingBox.Max = Vector3.Zero;
-                    mesh.BoundingBox.Unk = Vector3.Zero;
-                }
-                else
-                {
-                    var center = (meshMin + meshMax) * 0.5f;
-                    var halfExtents = Vector3.Max((meshMax - meshMin) * 0.5f, new Vector3(0.05f));
-                    mesh.BoundingBox.Min = halfExtents;
-                    mesh.BoundingBox.Max = Vector3.Zero;
-                    mesh.BoundingBox.Unk = center;
-                }
-            }
-            else
-            {
-                mesh.BoundingBox.Min = meshMin;
-                mesh.BoundingBox.Max = meshMax;
-                mesh.BoundingBox.Unk = Vector3.Zero;
-            }
+            // Match ERCustomShapeBuilder's ER Unk5D=2 oriented bounds, including for AEG assets.
+            mesh.BoundingBox.Min = mesh.Vertices.Count == 0
+                ? Vector3.Zero : Vector3.Max((meshMax - meshMin) * 0.5f, new Vector3(0.05f));
+            mesh.BoundingBox.Max = Vector3.Zero;
+            mesh.BoundingBox.Unk = (meshMin + meshMax) * 0.5f;
         }
 
         if (!hasAnyVert)
@@ -302,7 +330,7 @@ public static class ERCrossGameFlverMaterialConverter
             mat.Index = i;
             string origMtd = mat.MTD ?? "";
 
-            if (sourceMatbinLookup != null && (mat.Textures.Count == 0 || mat.Textures.Any(t => string.IsNullOrWhiteSpace(t.Path))))
+            if (sourceMatbinLookup != null)
             {
                 InlineMissingTexturePathsFromMatbin(mat, origMtd, sourceMatbinLookup);
             }
@@ -321,6 +349,12 @@ public static class ERCrossGameFlverMaterialConverter
                 }
             }
 
+            var target = FindErMatbin(erMaterialBank, targetMatbin);
+            if (target == null && erMaterialBank?.MATBINs.IsEmpty == false)
+                throw new InvalidDataException($"No ER MATBIN for '{Path.GetFileName(targetMatbin)}' (material '{mat.Name}'). Load the ER material bank.");
+            if (target == null && sourceGame == ERPortSourceGame.Nightreign)
+                notes?.Add($"ER material bank unavailable; verify '{targetMatbin}' before playtesting.");
+
             bool matChanged = !string.Equals(origMtd, targetMatbin, StringComparison.OrdinalIgnoreCase);
             if (matChanged)
             {
@@ -334,7 +368,7 @@ public static class ERCrossGameFlverMaterialConverter
 
             // Remap DS3 / changed-material texture slot ParamNames to ER shader texture slots;
             // preserve existing valid Nightreign MATBIN sampler ParamNames when the MATBIN path is unchanged.
-            if (sourceGame != ERPortSourceGame.Nightreign || matChanged)
+            if (sourceGame != ERPortSourceGame.Nightreign || matChanged || target != null)
             {
                 var bestBySlot = new Dictionary<string, (FLVER2.Texture Tex, int Score)>(StringComparer.OrdinalIgnoreCase);
                 var slotOrder = new List<string>();
@@ -342,7 +376,7 @@ public static class ERCrossGameFlverMaterialConverter
                 foreach (var tex in mat.Textures)
                 {
                     if (!string.IsNullOrEmpty(tex.Path))
-                        tex.Path = NormalizeTexturePathForEr(tex.Path);
+                        tex.Path = NormalizeTexturePathForEr(tex.Path, isCharacter);
 
                     // Drop unsupported DS3 displacement/dummy textures unless real
                     if (string.Equals(tex.ParamName, "g_DisplacementTexture", StringComparison.OrdinalIgnoreCase)
@@ -363,6 +397,24 @@ public static class ERCrossGameFlverMaterialConverter
                     }
 
                     string remappedParam = RemapTextureSlotName(tex.ParamName, tex.Path, isCharacter, targetMatbin);
+                    if (target?.Samplers.Count > 0)
+                    {
+                        var role = GetTextureRoleKey(tex.ParamName, tex.Path);
+                        var slot = target.Samplers.FirstOrDefault(s => string.Equals(s.Type, tex.ParamName, StringComparison.OrdinalIgnoreCase))
+                            ?? target.Samplers.FirstOrDefault(s => string.Equals(s.Type, remappedParam, StringComparison.OrdinalIgnoreCase))
+                            ?? target.Samplers.FirstOrDefault(s => role != "" && GetTextureRoleKey(s.Type, s.Path) == role);
+                        if (slot == null)
+                        {
+                            notes?.Add($"Material '{mat.Name}' dropped '{tex.ParamName}' ({tex.Path}): no ER sampler.");
+                            continue;
+                        }
+                        remappedParam = slot.Type;
+                    }
+                    if (string.IsNullOrEmpty(remappedParam))
+                    {
+                        notes?.Add($"Material '{mat.Name}' dropped unsupported '{tex.ParamName}' ({tex.Path}).");
+                        continue;
+                    }
                     tex.ParamName = remappedParam;
                     int score = ScoreTextureCandidate(tex.Path, tex.ParamName);
 
@@ -387,12 +439,8 @@ public static class ERCrossGameFlverMaterialConverter
             {
                 foreach (var tex in mat.Textures)
                 {
-                    if (!string.IsNullOrEmpty(tex.Path)
-                        && (tex.Path.EndsWith(".tga", StringComparison.OrdinalIgnoreCase)
-                            || tex.Path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        tex.Path = NormalizeTexturePathForEr(tex.Path);
-                    }
+                    if (!string.IsNullOrWhiteSpace(tex.Path))
+                        tex.Path = NormalizeTexturePathForEr(tex.Path, isCharacter);
                 }
             }
         }
@@ -419,8 +467,7 @@ public static class ERCrossGameFlverMaterialConverter
             if (!bankHasMatbins)
                 return sourceMtdOrMatbin;
 
-            var stem = Path.GetFileNameWithoutExtension(fileName);
-            if (erMaterialBank.GetMatbin(stem) != null)
+            if (FindErMatbin(erMaterialBank, fileName) != null)
                 return sourceMtdOrMatbin;
         }
 
@@ -441,13 +488,12 @@ public static class ERCrossGameFlverMaterialConverter
             if (!bankHasMatbins)
                 return preferred;
 
-            var prefStem = Path.GetFileNameWithoutExtension(preferred);
-            if (erMaterialBank.GetMatbin(prefStem) != null)
+            if (FindErMatbin(erMaterialBank, preferred) != null)
                 return preferred;
 
             foreach (var fallback in new[] { ErChrMatbinAmsnStandard, ErChrMatbinAmsnEdgeAlpha, ErChrMatbinAmsnGlow })
             {
-                if (erMaterialBank.GetMatbin(Path.GetFileNameWithoutExtension(fallback)) != null)
+                if (FindErMatbin(erMaterialBank, fallback) != null)
                     return fallback;
             }
 
@@ -466,13 +512,15 @@ public static class ERCrossGameFlverMaterialConverter
             return preferred;
         }
 
-        if (lower.Contains("grass") || lower.Contains("foliage") || lower.Contains("leaf") || lower.Contains("tree"))
-            return ErMapMatbinGrass;
-        if (lower.Contains("dark") || lower.Contains("iron") || lower.Contains("metal") || lower.Contains("steel"))
-            return ErMapMatbinDarkStone;
-
-        return ErMapMatbinStone;
+        var mapPreset = lower.Contains("grass") || lower.Contains("foliage") || lower.Contains("leaf") || lower.Contains("tree")
+            ? ErMapMatbinGrass
+            : lower.Contains("dark") || lower.Contains("iron") || lower.Contains("metal") || lower.Contains("steel")
+                ? ErMapMatbinDarkStone : ErMapMatbinStone;
+        return bankHasMatbins && FindErMatbin(erMaterialBank, mapPreset) == null ? ErMapMatbinStone : mapPreset;
     }
+
+    private static MATBIN FindErMatbin(MaterialBank bank, string path) =>
+        (bank?.FindReference(path)?.File as MATBINFileWrapper)?.MATBIN;
 
     public static string RemapTextureSlotName(string sourceParamName, string texturePath, bool isCharacter)
         => RemapTextureSlotName(sourceParamName, texturePath, isCharacter, targetMatbinPath: null);
@@ -482,6 +530,19 @@ public static class ERCrossGameFlverMaterialConverter
         var p = (sourceParamName ?? "").Trim();
         var pl = p.ToLowerInvariant();
         var tl = (texturePath ?? "").ToLowerInvariant();
+
+        if (!isCharacter && !string.IsNullOrEmpty(targetMatbinPath))
+        {
+            // Same fallback slots as ERCustomShapeBuilder. Loaded MATBIN samplers take precedence.
+            bool grass = targetMatbinPath == ErMapMatbinGrass;
+            return GetTextureRoleKey(p, texturePath) switch
+            {
+                "albedo" => grass ? "M_AMSN_V__snp_Texture2D_2_AlbedoMap_0" : "M_AMSN__snp_Texture2D_0_AlbedoMap_0",
+                "normal" => grass ? "M_AMSN_V__snp_Texture2D_1_NormalMap_0" : "M_AMSN__snp_Texture2D_1_NormalMap_0",
+                "spec" when !grass => "M_AMSN__snp_Texture2D_2_MetallicMap_0",
+                _ => ""
+            };
+        }
 
         bool useAmsnSamplers = isCharacter
             && !string.IsNullOrEmpty(targetMatbinPath)
@@ -572,57 +633,103 @@ public static class ERCrossGameFlverMaterialConverter
         return masks;
     }
 
-    private static bool MeshHasSkinningBuffer(FLVER2 flver, FLVER2.Mesh mesh)
-    {
-        if (flver?.BufferLayouts == null || mesh?.VertexBuffers == null)
-            return false;
+    internal static bool UsesNormalW(FLVER2 model, FLVER2.Mesh mesh) =>
+        !mesh.UseBoneWeights && mesh.VertexBuffers.SelectMany(b => model.BufferLayouts[b.LayoutIndex])
+            .Any(m => m.Semantic == FLVER.LayoutSemantic.Normal &&
+                m.Type is FLVER.LayoutType.UByte4 or FLVER.LayoutType.Byte4E or FLVER.LayoutType.Color);
 
-        foreach (var vb in mesh.VertexBuffers)
+    internal static Matrix4x4[] GetNodeWorldTransforms(FLVER2 model)
+    {
+        var nodes = model.Nodes;
+        if (nodes.Count > short.MaxValue)
+            throw new InvalidDataException($"FLVER skeleton has too many nodes ({nodes.Count}).");
+
+        var worlds = new Matrix4x4[nodes.Count];
+        var status = new byte[nodes.Count];
+        var path = new Stack<int>();
+        for (int i = 0; i < nodes.Count; i++)
         {
-            if (vb.LayoutIndex < 0 || vb.LayoutIndex >= flver.BufferLayouts.Count)
-                continue;
-            foreach (var member in flver.BufferLayouts[vb.LayoutIndex])
+            int node = i;
+            while (node != -1)
             {
-                if (member.Semantic == FLVER.LayoutSemantic.BoneIndices || member.Semantic == FLVER.LayoutSemantic.BoneWeights)
-                    return true;
+                if ((uint)node >= (uint)nodes.Count)
+                    throw new InvalidDataException($"Node {i} has an invalid ancestor {node}.");
+                if (status[node] == 2)
+                    break;
+                if (status[node] == 1)
+                    throw new InvalidDataException($"Cycle in FLVER hierarchy at node {node}.");
+                status[node] = 1;
+                path.Push(node);
+                node = nodes[node].ParentIndex;
+            }
+            var world = node < 0 ? Matrix4x4.Identity : worlds[node];
+            while (path.TryPop(out int index))
+            {
+                world = nodes[index].ComputeLocalTransform() * world;
+                worlds[index] = world;
+                status[index] = 2;
             }
         }
-        return false;
+        return worlds;
     }
 
-    private static void UpgradeBoneIndicesLayoutToShort4(FLVER2 flver, FLVER2.Mesh mesh)
+    private static void RepairChildLinks(List<FLVER.Node> nodes, List<string> notes)
     {
-        if (flver?.BufferLayouts == null || mesh?.VertexBuffers == null)
-            return;
+        var children = Enumerable.Range(0, nodes.Count).ToLookup(i => (int)nodes[i].ParentIndex);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            int first = nodes[i].FirstChildIndex;
+            int previous = -1, count = 0;
+            var expected = children[i];
+            int next = first;
+            while ((uint)next < (uint)nodes.Count && nodes[next].ParentIndex == i &&
+                   nodes[next].PreviousSiblingIndex == previous && count < expected.Count())
+            {
+                previous = next;
+                next = nodes[next].NextSiblingIndex;
+                count++;
+            }
+            if (next == -1 && count == expected.Count())
+                continue;
+
+            var ordered = expected.ToArray();
+            nodes[i].FirstChildIndex = (short)ordered.FirstOrDefault(-1);
+            for (int k = 0; k < ordered.Length; k++)
+            {
+                var child = nodes[ordered[k]];
+                child.PreviousSiblingIndex = (short)(k == 0 ? -1 : ordered[k - 1]);
+                child.NextSiblingIndex = (short)(k == ordered.Length - 1 ? -1 : ordered[k + 1]);
+            }
+            notes.Add($"Rebuilt child links for node {i} from parent indices.");
+        }
+    }
+
+    private static FLVER2.BufferLayout EditableLayout(FLVER2 flver, FLVER2.Mesh mesh, FLVER2.VertexBuffer vb)
+    {
+        var layout = flver.BufferLayouts[vb.LayoutIndex];
+        if (!flver.Meshes.Any(other => other != mesh && other.VertexBuffers.Any(b => b.LayoutIndex == vb.LayoutIndex)))
+            return layout;
+
+        var copy = new FLVER2.BufferLayout();
+        foreach (var m in layout)
+            copy.Add(new FLVER.LayoutMember(m) { SpecialModifier = m.SpecialModifier });
+        vb.LayoutIndex = flver.BufferLayouts.Count;
+        flver.BufferLayouts.Add(copy);
+        return copy;
+    }
+
+    private static void UpgradeBoneIndicesLayoutToUShort4(FLVER2 flver, FLVER2.Mesh mesh)
+    {
+        static bool NeedsUpgrade(FLVER.LayoutMember member) =>
+            member.Semantic == FLVER.LayoutSemantic.BoneIndices &&
+            member.Type is FLVER.LayoutType.UByte4 or FLVER.LayoutType.Byte4 or FLVER.LayoutType.Byte4E;
 
         foreach (var vb in mesh.VertexBuffers)
         {
-            if (vb.LayoutIndex < 0 || vb.LayoutIndex >= flver.BufferLayouts.Count)
-                continue;
-
-            var layout = flver.BufferLayouts[vb.LayoutIndex];
-            if (!layout.Any(m => m.Semantic == FLVER.LayoutSemantic.BoneIndices && m.Type == FLVER.LayoutType.UByte4))
-                continue;
-
-            bool shared = flver.Meshes.Any(other => !ReferenceEquals(other, mesh)
-                && other.VertexBuffers.Any(ovb => ovb.LayoutIndex == vb.LayoutIndex));
-
-            FLVER2.BufferLayout targetLayout = layout;
-            if (shared)
+            if (flver.BufferLayouts[vb.LayoutIndex].Any(NeedsUpgrade))
             {
-                targetLayout = new FLVER2.BufferLayout();
-                foreach (var m in layout)
-                {
-                    targetLayout.Add(new FLVER.LayoutMember(m));
-                }
-                vb.LayoutIndex = flver.BufferLayouts.Count;
-                flver.BufferLayouts.Add(targetLayout);
-            }
-
-            foreach (var m in targetLayout)
-            {
-                if (m.Semantic == FLVER.LayoutSemantic.BoneIndices && m.Type == FLVER.LayoutType.UByte4)
-                    m.Type = FLVER.LayoutType.Short4;
+                foreach (var member in EditableLayout(flver, mesh, vb).Where(NeedsUpgrade))
+                    member.Type = FLVER.LayoutType.UShort4;
             }
         }
     }
@@ -695,7 +802,7 @@ public static class ERCrossGameFlverMaterialConverter
 
                 if (targetVb != null)
                 {
-                    var layout = flver.BufferLayouts[targetVb.LayoutIndex];
+                    var layout = EditableLayout(flver, mesh, targetVb);
                     int uvIdx = layout.FindIndex(m => m.Semantic == FLVER.LayoutSemantic.UV);
                     var member = new FLVER.LayoutMember(FLVER.LayoutType.UByte4Norm, FLVER.LayoutSemantic.VertexColor, 1);
                     if (uvIdx >= 0)
@@ -725,8 +832,64 @@ public static class ERCrossGameFlverMaterialConverter
         if (erMaterialBank == null || erMaterialBank.MATBINs.IsEmpty)
             return preferredPath;
 
-        var stem = Path.GetFileNameWithoutExtension(preferredPath);
-        return erMaterialBank.GetMatbin(stem) != null ? preferredPath : fallbackPath;
+        return FindErMatbin(erMaterialBank, preferredPath) != null ? preferredPath : fallbackPath;
+    }
+
+    internal static Func<string, MATBIN> CreateSourceMaterialLookup(
+        ERCrossGameSourceMount mount, ERPortSourceGame game, List<string> warnings)
+    {
+        if (mount == null)
+            return null;
+
+        bool legacy = game is ERPortSourceGame.DS3 or ERPortSourceGame.Sekiro;
+        string[] paths = legacy ? ["/mtd/allmaterialbnd.mtdbnd.dcx"]
+            : ["/material/allmaterial.matbinbnd.dcx", "/material/allmaterial_dlc02.matbinbnd.dcx", "/material/allmaterial.matbinbnd.devpatch.dcx"];
+        var entries = new Dictionary<string, Memory<byte>>(StringComparer.OrdinalIgnoreCase);
+        var cache = new Dictionary<string, MATBIN>(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in paths)
+        {
+            try
+            {
+                var bytes = mount.ReadFileBytes(path);
+                if (bytes == null)
+                    continue;
+                using var binder = BND4.Read(bytes);
+                foreach (var file in binder.Files)
+                {
+                    if (file.Name?.EndsWith(legacy ? ".mtd" : ".matbin", StringComparison.OrdinalIgnoreCase) == true)
+                        entries[Path.GetFileNameWithoutExtension(file.Name.Replace('\\', '/'))] = file.Bytes;
+                }
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"Source material binder '{path}' unreadable: {ex.Message}. Using inline paths.");
+            }
+        }
+
+        return stem =>
+        {
+            if (!entries.TryGetValue(stem, out var bytes))
+                return null;
+            if (cache.TryGetValue(stem, out var cached))
+                return cached;
+            try
+            {
+                if (!legacy)
+                    return cache[stem] = MATBIN.Read(bytes);
+                var mtd = MTD.Read(bytes);
+                // Only fixed paths in extended MTD textures can supply missing FLVER references.
+                return cache[stem] = new MATBIN
+                {
+                    Samplers = mtd.Textures.Where(t => t.Extended && !string.IsNullOrWhiteSpace(t.Path))
+                        .Select(t => new MATBIN.Sampler { Type = t.Type, Path = t.Path, Unk14 = Vector2.One }).ToList()
+                };
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"Source material '{stem}' unreadable: {ex.Message}. Using inline paths.");
+                return cache[stem] = null;
+            }
+        };
     }
 
     private static void InlineMissingTexturePathsFromMatbin(FLVER2.Material mat, string origMtd, Func<string, MATBIN> lookup)
@@ -739,17 +902,16 @@ public static class ERCrossGameFlverMaterialConverter
         if (mb?.Samplers == null || mb.Samplers.Count == 0)
             return;
 
-        if (mat.Textures.Count == 0)
+        foreach (var s in mb.Samplers)
         {
-            foreach (var s in mb.Samplers)
-            {
-                if (!string.IsNullOrWhiteSpace(s.Path))
-                {
-                    var scale = s.Unk14 == Vector2.Zero ? Vector2.One : s.Unk14;
-                    mat.Textures.Add(new FLVER2.Texture(s.Type, s.Path, scale, FLVER2.Texture.TilingType.Repeat, FLVER2.Texture.TilingType.Repeat, 0f, 0f, 0f));
-                }
-            }
-            return;
+            if (string.IsNullOrWhiteSpace(s.Path) || string.IsNullOrWhiteSpace(s.Type))
+                continue;
+            var role = GetTextureRoleKey(s.Type, s.Path);
+            if (mat.Textures.Any(t => string.Equals(t.ParamName, s.Type, StringComparison.OrdinalIgnoreCase) ||
+                (role != "" && role == GetTextureRoleKey(t.ParamName, t.Path))))
+                continue;
+            var scale = s.Unk14 == Vector2.Zero ? Vector2.One : s.Unk14;
+            mat.Textures.Add(new FLVER2.Texture(s.Type, s.Path, scale, FLVER2.Texture.TilingType.Repeat, FLVER2.Texture.TilingType.Repeat, 0f, 0f, 0f));
         }
 
         foreach (var tex in mat.Textures)
@@ -822,7 +984,7 @@ public static class ERCrossGameFlverMaterialConverter
         return 10;
     }
 
-    public static string NormalizeTexturePathForEr(string sourcePath)
+    public static string NormalizeTexturePathForEr(string sourcePath, bool isCharacter = true)
     {
         var trimmed = (sourcePath ?? "").Trim();
         if (string.IsNullOrEmpty(trimmed))
@@ -835,7 +997,9 @@ public static class ERCrossGameFlverMaterialConverter
             file = Path.ChangeExtension(file, ".tif");
         }
 
-        return $@"N:\GR\data\INTERROOT_win64\chr\tex\{file}";
+        if (file.StartsWith("SYSTEX_", StringComparison.OrdinalIgnoreCase))
+            return $@"N:\GR\data\other\SysTex\{file}";
+        return isCharacter ? $@"N:\GR\data\INTERROOT_win64\chr\tex\{file}" : file;
     }
 
     public static List<(string Name, TPF Tpf)> ExtractAndNormalizeTpfsFromBinder(
@@ -854,85 +1018,82 @@ public static class ERCrossGameFlverMaterialConverter
                 && !f.Name.EndsWith(".tpf.dcx", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            try
-            {
-                var tpf = TPF.Read(f.Bytes.ToArray());
-                tpf.Platform = TPF.TPFPlatform.PC;
-                tpf.Compression = DCX.Type.None;
-                foreach (var tex in tpf.Textures)
-                    tex.Platform = TPF.TPFPlatform.PC;
-
-                textureCount += tpf.Textures.Count;
-                list.Add((Path.GetFileNameWithoutExtension(f.Name.Replace(".tpf.dcx", ".tpf", StringComparison.OrdinalIgnoreCase)) + ".tpf", tpf));
-            }
-            catch
-            {
-                // Skip non-PC or malformed sub-TPF gracefully
-            }
+            var tpf = ReadPcTpf(f.Bytes, f.Name);
+            textureCount += tpf.Textures.Count;
+            list.Add((Path.GetFileName(f.Name.Replace(".tpf.dcx", ".tpf", StringComparison.OrdinalIgnoreCase)), tpf));
         }
-
         return list;
     }
+
+    private static TPF ReadPcTpf(Memory<byte> payload, string name)
+    {
+        try
+        {
+            var tpf = TPF.Read(payload);
+            if (tpf.Platform != TPF.TPFPlatform.PC)
+                throw new InvalidDataException($"Unsupported {tpf.Platform} texture format. Supply PC DDS textures.");
+            foreach (var texture in tpf.Textures)
+            {
+                if (string.IsNullOrWhiteSpace(texture.Name) || texture.Bytes.Length < 128 || !texture.Bytes.AsSpan().StartsWith("DDS "u8))
+                    throw new InvalidDataException($"Missing name or invalid DDS payload for '{texture.Name}'.");
+                var dds = new DDS(texture.Bytes);
+                if (dds.dwWidth <= 0 || dds.dwHeight <= 0 || texture.Bytes.Length <= dds.DataOffset)
+                    throw new InvalidDataException($"Invalid DDS dimensions or missing pixels for '{texture.Name}'.");
+            }
+            tpf.Compression = DCX.Type.None;
+            return tpf;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"Cannot import '{name}': {ex.Message}", ex);
+        }
+    }
+
+    private static TPF.Texture CopyTexture(TPF.Texture source, string name) =>
+        new(TPF.TPFPlatform.PC)
+        {
+            Name = name,
+            Format = source.Format,
+            Type = source.Type,
+            Mipmaps = source.Mipmaps,
+            Flags1 = source.Flags1,
+            Bytes = source.Bytes,
+            Header = source.Header,
+            FloatStruct = source.FloatStruct
+        };
 
     public static byte[] PackErTexBnd(string assetId, IReadOnlyList<(string Name, TPF Tpf)> tpfs)
         => PackErChrTexBnd(assetId, tpfs, "h");
 
-    public static byte[] PackErChrTexBnd(string dstChr, IReadOnlyList<(string Name, TPF Tpf)> tpfs, string lodSuffix)
+    public static byte[] PackErChrTexBnd(string dstChr, IReadOnlyList<(string Name, TPF Tpf)> tpfs, string lodSuffix, List<string> warnings = null)
     {
-        var bnd = new BND4
+        using var bnd = new BND4
         {
             Version = ERWorldCreatorConstants.ErBinderVersion,
-            Format = Binder.Format.IDs | Binder.Format.Names1 | Binder.Format.Names2 | Binder.Format.Compression,
-            Unicode = true,
-            Extended = 4,
             Compression = ERWorldCreatorConstants.ErDcxType
         };
 
-        var merged = new TPF
-        {
-            Platform = TPF.TPFPlatform.PC,
-            Encoding = 1,
-            Flag2 = 3,
-            Compression = DCX.Type.None
-        };
+        var merged = new TPF();
         var seenTex = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool isLowLod = string.Equals(lodSuffix, "l", StringComparison.OrdinalIgnoreCase);
-        bool isHighLod = string.Equals(lodSuffix, "h", StringComparison.OrdinalIgnoreCase);
-
-        if (tpfs != null)
+        var fallbackCount = 0;
+        var textures = tpfs.SelectMany(t => t.Tpf.Textures)
+            .OrderByDescending(t => t.Name.EndsWith("_l", StringComparison.OrdinalIgnoreCase) == isLowLod);
+        foreach (var texture in textures)
         {
-            foreach (var (_, srcTpf) in tpfs)
-            {
-                if (srcTpf?.Textures == null)
-                    continue;
-                foreach (var tex in srcTpf.Textures)
-                {
-                    if (tex == null || string.IsNullOrWhiteSpace(tex.Name))
-                        continue;
-
-                    string outName = tex.Name;
-                    if (isLowLod && !outName.EndsWith("_l", StringComparison.OrdinalIgnoreCase))
-                        outName += "_l";
-                    else if (isHighLod && outName.Length > 2 && outName.EndsWith("_l", StringComparison.OrdinalIgnoreCase))
-                        outName = outName[..^2];
-
-                    if (!seenTex.Add(outName))
-                        continue;
-
-                    merged.Textures.Add(new TPF.Texture(TPF.TPFPlatform.PC)
-                    {
-                        Name = outName,
-                        Format = tex.Format,
-                        Type = tex.Type,
-                        Mipmaps = tex.Mipmaps,
-                        Flags1 = tex.Flags1,
-                        Bytes = tex.Bytes,
-                        Header = tex.Header,
-                        FloatStruct = tex.FloatStruct
-                    });
-                }
-            }
+            bool low = texture.Name.EndsWith("_l", StringComparison.OrdinalIgnoreCase);
+            var stem = low ? texture.Name[..^2] : texture.Name;
+            var name = isLowLod ? stem + "_l" : stem;
+            if (!seenTex.Add(name))
+                continue;
+            merged.Textures.Add(CopyTexture(texture, name));
+            if (low != isLowLod)
+                fallbackCount++;
         }
+        if (merged.Textures.Count == 0)
+            throw new InvalidDataException($"No PC textures for {dstChr}_{lodSuffix}.");
+        if (fallbackCount > 0)
+            warnings?.Add($"{dstChr}_{lodSuffix}: reused {fallbackCount} texture(s) from the other LOD without resampling.");
 
         var suffix = string.IsNullOrWhiteSpace(lodSuffix) ? "" : $"_{lodSuffix}";
         bnd.Files.Add(new BinderFile(
@@ -944,7 +1105,13 @@ public static class ERCrossGameFlverMaterialConverter
             CompressionType = DCX.Type.None
         });
 
-        return bnd.Write();
+        var bytes = bnd.Write();
+        using var check = BND4.Read(bytes);
+        var entry = check.Files.Single();
+        var reloaded = ReadPcTpf(entry.Bytes, entry.Name);
+        if (entry.ID != 100 || !seenTex.SetEquals(reloaded.Textures.Select(t => t.Name)))
+            throw new InvalidDataException($"Texture binder validation failed for {dstChr}_{lodSuffix}.");
+        return bytes;
     }
 
     public static ERAssetPortResult PortStaticAssetAsErAeg(
@@ -953,10 +1120,13 @@ public static class ERCrossGameFlverMaterialConverter
         byte[] sourceBinderBytes,
         string targetAegId,
         bool bakeCollision = true,
-        ERWorldCreatorConstants.ERCollisionSurfacePreset surfacePreset = null)
+        ERWorldCreatorConstants.ERCollisionSurfacePreset surfacePreset = null,
+        ERCrossGameSourceMount mount = null,
+        Action<Action> publish = null,
+        CancellationToken token = default)
     {
         var result = new ERAssetPortResult();
-        if (erProject?.VFS?.ProjectFS == null)
+        if (erProject?.VFS?.ProjectFS == null || erProject.Locator == null)
         {
             result.Error = "No active writable Elden Ring project loaded.";
             return result;
@@ -969,7 +1139,7 @@ public static class ERCrossGameFlverMaterialConverter
         }
 
         var normAeg = (targetAegId ?? "").Trim().ToLowerInvariant();
-        if (!normAeg.StartsWith("aeg", StringComparison.Ordinal) || normAeg.Length < 10)
+        if (!Regex.IsMatch(normAeg, @"^aeg[0-9]{3}_[0-9]{3}$"))
         {
             result.Error = "Target AEG ID must match 'aegXXX_XXX' (e.g., aeg950_001).";
             return result;
@@ -979,37 +1149,41 @@ public static class ERCrossGameFlverMaterialConverter
 
         try
         {
-            FLVER2 sourceFlver = null;
-            using (var srcBnd = BND4.Read(sourceBinderBytes))
+            token.ThrowIfCancellationRequested();
+            var batch = new ERPortFileBatch(erProject, allowOverwrite: false);
+            if (mount != null)
             {
-                var flverFile = srcBnd.Files.FirstOrDefault(f => f.Name.EndsWith(".flver", StringComparison.OrdinalIgnoreCase));
-                if (flverFile == null)
-                {
-                    result.Error = "No .flver mesh found inside the source binder.";
-                    return result;
-                }
-                sourceFlver = FLVER2.Read(flverFile.Bytes.ToArray());
+                batch.RejectSource(mount.RootDirectory);
+                result.Warnings.AddRange(mount.MountWarnings);
             }
 
+            using var srcBnd = BND4.Read(sourceBinderBytes);
+            var models = srcBnd.Files.Where(f => f.Name?.EndsWith(".flver", StringComparison.OrdinalIgnoreCase) == true ||
+                f.Name?.EndsWith(".flver.dcx", StringComparison.OrdinalIgnoreCase) == true).OrderBy(f => f.ID).ToList();
+            if (models.Count == 0)
+                throw new InvalidDataException("No .flver mesh found inside the source binder.");
+            if (models.Count > 1)
+                result.Warnings.Add($"Multiple models found. Ported '{models[0].Name}' only; skipped {models.Count - 1} additional FLVER(s).");
+            var sourceFlver = FLVER2.Read(models[0].Bytes);
+            if (!sourceFlver.Meshes.Any(m => m.Vertices.Count > 0 && m.FaceSets.Any(f => f.Indices.Count >= 3)))
+                throw new InvalidDataException("The selected FLVER has no triangles.");
             var erFlver = ConvertFlverToEldenRing(sourceFlver, sourceGame, isSkinnedCharacter: false, out var notes);
             result.Notes.AddRange(notes);
 
             var materialBank = erProject.Handler?.MaterialData?.PrimaryBank;
-            result.RemappedMaterialCount = RemapMaterialsToEldenRing(erFlver, sourceGame, isCharacter: false, materialBank, result.Notes);
+            token.ThrowIfCancellationRequested();
+            var lookup = CreateSourceMaterialLookup(mount, sourceGame, result.Warnings);
+            result.RemappedMaterialCount = RemapMaterialsToEldenRing(erFlver, sourceGame, false, materialBank, result.Notes, lookup);
             result.ConvertedMeshCount = erFlver.Meshes.Count;
-
-            var tpfs = ExtractAndNormalizeTpfsFromBinder(sourceBinderBytes, out int texCount);
-            result.RepackedTextureCount = texCount;
-
-            // Pack ER .geombnd.dcx containing converted FLVER2 + repacked PC TPF(s)
             var upper = normAeg.ToUpperInvariant();
-            var group = upper.Length >= 6 ? upper[..6] : upper;
-            var geomBnd = new BND4
+            var group = upper[..6];
+            var tpfs = ExtractAndNormalizeTpfsFromBinder(sourceBinderBytes, out _);
+            token.ThrowIfCancellationRequested();
+            StageAssetTextures(batch, erFlver, upper, tpfs, mount, models[0].Name, result, token);
+
+            using var geomBnd = new BND4
             {
                 Version = ERWorldCreatorConstants.ErBinderVersion,
-                Format = Binder.Format.IDs | Binder.Format.Names1 | Binder.Format.Names2 | Binder.Format.Compression,
-                Unicode = true,
-                Extended = 4,
                 Compression = ERWorldCreatorConstants.ErDcxType
             };
 
@@ -1022,75 +1196,173 @@ public static class ERCrossGameFlverMaterialConverter
                 CompressionType = DCX.Type.None
             });
 
-            for (int i = 0; i < tpfs.Count; i++)
-            {
-                var (_, tpf) = tpfs[i];
-                geomBnd.Files.Add(new BinderFile(
-                    Binder.FileFlags.Flag1,
-                    100 + i,
-                    $@"N:\GR\data\INTERROOT_win64\asset\aeg\{group}\{upper}\tex\{upper}_{(i == 0 ? "" : i.ToString())}.tpf".Replace("_.tpf", ".tpf"),
-                    tpf.Write())
-                {
-                    CompressionType = DCX.Type.None
-                });
-            }
-
             var geomVfs = ERWorldCreatorConstants.GetAssetGeomBndVfsPath(normAeg);
-            erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(geomVfs), geomBnd.Write());
-            ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.AssetFiles, geomVfs, normAeg, "geombnd");
-
+            var geometryBytes = geomBnd.Write();
+            using var reopened = BND4.Read(geometryBytes);
+            var model = FLVER2.Read(reopened.Files.Single(f => f.ID == 200).Bytes);
+            if (model.Header.Version != ERWorldCreatorConstants.ErFlverVersion ||
+                model.Meshes.Count != erFlver.Meshes.Count || model.Meshes.Any(m => (uint)m.MaterialIndex >= (uint)model.Materials.Count))
+                throw new InvalidDataException("Exported AEG has an incompatible mesh or material reference.");
+            batch.Add(geomVfs, geometryBytes);
             result.TargetAegId = upper;
             result.GeomBndVfsPath = geomVfs;
 
+            var hiVfs = ERWorldCreatorConstants.GetAssetGeomHkxBndVfsPath(normAeg, "h");
+            var loVfs = ERWorldCreatorConstants.GetAssetGeomHkxBndVfsPath(normAeg, "l");
             if (bakeCollision)
             {
-                var extracted = ERHavokCollisionBuilder.ExtractFromFlver2(
-                    erFlver,
-                    Matrix4x4.Identity,
-                    surfacePreset.HitMaterialId,
-                    flipWinding: true);
-
-                if (extracted.TriangleCount > 0)
+                var extracted = ERHavokCollisionBuilder.ExtractFromFlver2(model, Matrix4x4.Identity, surfacePreset.HitMaterialId);
+                if (extracted.TriangleCount == 0)
+                    throw new InvalidDataException("No usable triangles for AEG collision. Check source geometry or disable collision baking.");
+                foreach (var (suffix, path) in new[] { ("h", hiVfs), ("l", loVfs) })
                 {
-                    var hiDoc = ERHavokCollisionBuilder.BuildStandaloneErDocument(
+                    token.ThrowIfCancellationRequested();
+                    var doc = ERHavokCollisionBuilder.BuildStandaloneErDocument(
                         extracted.Vertices, extracted.Indices, extracted.TriangleMaterials,
-                        $"{upper}_h", surfacePreset.HitMaterialId);
-                    var loDoc = ERHavokCollisionBuilder.BuildStandaloneErDocument(
-                        extracted.Vertices, extracted.Indices, extracted.TriangleMaterials,
-                        $"{upper}_l", surfacePreset.HitMaterialId);
-
-                    var hiVfs = ERWorldCreatorConstants.GetAssetGeomHkxBndVfsPath(normAeg, "h");
-                    var loVfs = ERWorldCreatorConstants.GetAssetGeomHkxBndVfsPath(normAeg, "l");
-
-                    erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(hiVfs),
-                        ERHavokCollisionBuilder.PackAssetGeomHkxBnd(normAeg, hiDoc, "h"));
-                    erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(loVfs),
-                        ERHavokCollisionBuilder.PackAssetGeomHkxBnd(normAeg, loDoc, "l"));
-
-                    ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.HavokAssetFiles, hiVfs, $"{normAeg}_h", "geomhkxbnd");
-                    ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.HavokAssetFiles, loVfs, $"{normAeg}_l", "geomhkxbnd");
-
-                    result.GeomHkxHiVfsPath = hiVfs;
-                    result.GeomHkxLoVfsPath = loVfs;
-                    result.CollisionTriangleCount = extracted.TriangleCount;
+                        $"{upper}_{suffix}", surfacePreset.HitMaterialId);
+                    var bytes = ERHavokCollisionBuilder.PackAssetGeomHkxBnd(normAeg, doc, suffix);
+                    using var binder = BND4.Read(bytes);
+                    var hkx = binder.Files.Single(f => f.ID == 300);
+                    var check = ERHavokCollisionValidator.ValidateDocument(
+                        HavokFile.Read(hkx.Bytes.ToArray(), HavokProfile.ER), path, extracted.TriangleCount);
+                    if (!check.IsValid)
+                        throw new InvalidDataException($"Invalid {suffix} collision: {string.Join(", ", check.Errors)}");
+                    result.Warnings.AddRange(check.Warnings);
+                    batch.Add(path, bytes);
                 }
-                else
-                {
-                    result.Warnings.Add("Converted FLVER2 produced 0 collision triangles; skipped .geomhkxbnd.dcx baking.");
-                }
+                result.GeomHkxHiVfsPath = hiVfs;
+                result.GeomHkxLoVfsPath = loVfs;
+                result.CollisionTriangleCount = extracted.TriangleCount;
             }
 
-            InvalidateAndRefreshAssetVisuals(erProject, normAeg, upper, result.GeomHkxHiVfsPath, result.GeomHkxLoVfsPath);
-
-            result.Success = true;
-            result.Summary = $"Ported {sourceGame} asset -> {upper} | Meshes={result.ConvertedMeshCount} | Mats={result.RemappedMaterialCount} | Textures={result.RepackedTextureCount} | ColTris={result.CollisionTriangleCount}";
-            return result;
+            void Finish()
+            {
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    var locator = erProject.Locator;
+                    if (locator.AssetFiles.Entries.Any(f => string.Equals(f.Filename, normAeg, StringComparison.OrdinalIgnoreCase)) ||
+                        locator.HavokAssetFiles.Entries.Any(f => string.Equals(f.Filename, normAeg + "_h", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(f.Filename, normAeg + "_l", StringComparison.OrdinalIgnoreCase)) ||
+                        (!bakeCollision && (erProject.VFS.ProjectFS.FileExists(hiVfs) || erProject.VFS.ProjectFS.FileExists(loVfs))))
+                        throw new IOException($"'{upper}' already has geometry or collision. Choose a free AEG ID.");
+                    batch.Commit();
+                    ERCustomShapeBuilder.RegisterAssetLocatorEntry(locator.AssetFiles, geomVfs, normAeg, "geombnd");
+                    if (result.TextureVfsPath != "")
+                        ERCustomShapeBuilder.RegisterAssetLocatorEntry(locator.TextureFiles, result.TextureVfsPath, "aet" + normAeg[3..], "tpf");
+                    if (bakeCollision)
+                    {
+                        ERCustomShapeBuilder.RegisterAssetLocatorEntry(locator.HavokAssetFiles, hiVfs, $"{normAeg}_h", "geomhkxbnd");
+                        ERCustomShapeBuilder.RegisterAssetLocatorEntry(locator.HavokAssetFiles, loVfs, $"{normAeg}_l", "geomhkxbnd");
+                    }
+                    InvalidateAndRefreshAssetVisuals(erProject, normAeg, upper, result.GeomHkxHiVfsPath, result.GeomHkxLoVfsPath);
+                    result.Success = true;
+                    result.Summary = $"Ported {sourceGame} asset -> {upper} | Meshes={result.ConvertedMeshCount} | Mats={result.RemappedMaterialCount} | Textures={result.RepackedTextureCount} | ColTris={result.CollisionTriangleCount}";
+                }
+                catch (Exception ex)
+                {
+                    result.Error = $"Static asset port failed: {ex.Message}";
+                }
+            }
+            if (publish == null) Finish();
+            else publish(Finish);
         }
         catch (Exception ex)
         {
             result.Error = $"Static asset port failed: {ex.Message}";
-            Smithbox.LogError(typeof(ERCrossGameFlverMaterialConverter), result.Error, ex);
-            return result;
+        }
+        return result;
+    }
+
+    // Smithbox resolves AET textures by the first ten characters of the name (ResourceFallbacks / PathBuilder).
+    private static void StageAssetTextures(ERPortFileBatch batch, FLVER2 model, string upper,
+        List<(string Name, TPF Tpf)> tpfs, ERCrossGameSourceMount mount, string modelPath, ERAssetPortResult result, CancellationToken token)
+    {
+        var slots = model.Materials.SelectMany(m => m.Textures).Where(t => !IsDummyOrEmptyTexturePath(t.Path))
+            .GroupBy(t => Path.GetFileNameWithoutExtension(t.Path), StringComparer.OrdinalIgnoreCase).ToList();
+        if (slots.Count == 0)
+        {
+            result.Warnings.Add("No non-dummy texture paths were resolved. Check source material binders and ER preset defaults.");
+            return;
+        }
+
+        var needed = slots.Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var found = new Dictionary<string, TPF.Texture>(StringComparer.OrdinalIgnoreCase);
+        void Collect(TPF tpf)
+        {
+            foreach (var tex in tpf.Textures)
+            {
+                if (needed.Remove(tex.Name))
+                    found.Add(tex.Name, tex);
+            }
+        }
+        foreach (var (_, tpf) in tpfs)
+            Collect(tpf);
+        if (mount != null && needed.Count > 0)
+            CollectExternalTextures(mount, modelPath, needed, Collect, token);
+        if (needed.Count > 0)
+            throw new InvalidDataException($"Missing PC textures: {string.Join(", ", needed.Take(8))}. Include the source map TPF archives or AET files.");
+
+        var aet = "AET" + upper[3..];
+        var packed = new TPF();
+        foreach (var group in slots)
+        {
+            var name = $"{aet}_{group.Key}";
+            packed.Textures.Add(CopyTexture(found[group.Key], name));
+            foreach (var slot in group)
+                slot.Path = $@"N:\GR\data\Asset\Environment\texture\{aet[..6]}\{name}.tif";
+        }
+
+        var vfs = $"/asset/aet/{aet[..6]}/{aet}.tpf.dcx".ToLowerInvariant();
+        var bytes = packed.Write(ERWorldCreatorConstants.ErDcxType);
+        var check = ReadPcTpf(bytes, vfs);
+        if (!packed.Textures.Select(t => t.Name).SequenceEqual(check.Textures.Select(t => t.Name)))
+            throw new InvalidDataException($"Texture references changed during export: {vfs}.");
+        batch.Add(vfs, bytes);
+        result.TextureVfsPath = vfs;
+        result.RepackedTextureCount = check.Textures.Count;
+    }
+
+    private static void CollectExternalTextures(ERCrossGameSourceMount mount, string modelPath, HashSet<string> needed, Action<TPF> collect, CancellationToken token)
+    {
+        foreach (var id in needed.Where(n => Regex.IsMatch(n, @"^aet[0-9]{3}_[0-9]{3}", RegexOptions.IgnoreCase))
+                     .Select(n => n[..10].ToLowerInvariant()).Distinct().ToList())
+        {
+            token.ThrowIfCancellationRequested();
+            var path = $"/asset/aet/{id[..6]}/{id}.tpf.dcx";
+            var data = mount.ReadFileBytes(path);
+            if (data != null)
+                collect(ReadPcTpf(data, path));
+        }
+
+        var areas = needed.Append(modelPath).Select(p => Regex.Match(p, @"(?:^|[\\/])(m[0-9]{2})[_\\/]", RegexOptions.IgnoreCase))
+            .Where(m => m.Success).Select(m => m.Groups[1].Value.ToLowerInvariant()).Distinct().ToList();
+        foreach (var area in areas)
+        {
+            var folder = $"/map/{area}";
+            if (needed.Count == 0 || !mount.VFS.TryGetDirectory(folder, out var directory))
+                continue;
+
+            foreach (var file in directory.EnumerateFileNames().Where(f => f.EndsWith(".tpfbhd", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (needed.Count == 0)
+                    break;
+                token.ThrowIfCancellationRequested();
+                var header = $"{folder}/{file}";
+                var data = Path.ChangeExtension(header, ".tpfbdt");
+                if (!mount.FileExists(data))
+                    throw new InvalidDataException($"Missing texture archive '{data}' for '{header}'.");
+                var loose = mount.VFS.GetFile(data) as RealVirtualFileSystem.RealVirtualFile;
+                using var payload = loose == null ? mount.VFS.MemoryMapFileOrThrow(data) : null;
+                var metadata = mount.ReadFileBytes(header);
+                using var reader = loose == null ? new BXF4Reader(metadata, payload.Memory) : new BXF4Reader(metadata, loose.path);
+                foreach (var entry in reader.Files)
+                {
+                    var stem = Path.GetFileNameWithoutExtension(entry.Name.Replace(".tpf.dcx", ".tpf", StringComparison.OrdinalIgnoreCase));
+                    if (needed.Any(n => n.Equals(stem, StringComparison.OrdinalIgnoreCase) || n.StartsWith(stem + "_", StringComparison.OrdinalIgnoreCase)))
+                        collect(ReadPcTpf(reader.ReadFile(entry), entry.Name));
+                }
+            }
         }
     }
 

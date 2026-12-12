@@ -102,9 +102,10 @@ public static class ERCharacterAttackScriptService
     {
         var normChr = ERCrossGameCharacterPortService.NormalizeChrId(chrId);
         int chrNum = int.TryParse(normChr.TrimStart('c'), out int parsed) ? parsed : 8500;
-        int npcParamId = chrNum * 10000;
-        int thinkParamId = chrNum * 10000;
-        int battleGoalId = chrNum * 100;
+        var saved = ERPortedEnemy.Read(project, normChr);
+        int npcParamId = saved?.NpcId ?? chrNum * 10000;
+        int thinkParamId = saved?.ThinkId ?? chrNum * 10000;
+        int battleGoalId = saved?.Goal ?? chrNum * 100;
         int behaviorVarId = chrNum * 10;
 
         var paramsByName = project?.Handler?.ParamData?.PrimaryBank?.Params;
@@ -276,7 +277,7 @@ public static class ERCharacterAttackScriptService
             return (false, $"Failed to read '{aniVfs}'.", -1);
 
         int chrNum = int.TryParse(normChr.TrimStart('c'), out int parsedChr) ? parsedChr : 8500;
-        int npcParamId = chrNum * 10000;
+        int npcParamId = ERPortedEnemy.Read(project, normChr)?.NpcId ?? chrNum * 10000;
         int behaviorVarId = chrNum * 10;
 
         var paramsByName = project.Handler?.ParamData?.PrimaryBank?.Params;

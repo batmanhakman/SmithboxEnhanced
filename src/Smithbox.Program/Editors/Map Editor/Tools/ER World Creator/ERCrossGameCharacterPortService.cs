@@ -20,7 +20,7 @@ public sealed class ERTaeRemapOptions
 {
     public bool StripIncompatibleEvents { get; set; } = true;
     public bool RemapSoundsToFallback { get; set; } = true;
-    public int FallbackSoundId { get; set; } = 1000000;
+    public int FallbackSoundId { get; set; } = 999996016;
     public bool StripUnmappedVfx { get; set; } = false;
     public int FallbackFfxId { get; set; } = 0;
 }
@@ -33,6 +33,7 @@ public sealed class ERTaeRemapStats
     public int RemappedSoundCount { get; set; }
     public int RemappedVfxCount { get; set; }
     public HashSet<int> StrippedEventTypes { get; } = new();
+    public HashSet<string> Warnings { get; } = new();
 }
 
 public sealed class ERCharacterParamTemplate
@@ -109,59 +110,23 @@ public sealed class ERCharacterPortResult
 /// skeletons/animations to ER Havok 2018 (TAG0), remaps TAE events/sounds/VFX to ER TAEFormat.SDT,
 /// and scaffolds starter NpcParam, NpcThinkParam, AtkParam_Npc rows & AI Lua scripts.
 /// </summary>
-public static class ERCrossGameCharacterPortService
+public static partial class ERCrossGameCharacterPortService
 {
     public static readonly ERCharacterParamTemplate[] DefaultParamTemplates =
     [
-        new() { Name = "Soldier (Godrick c4311)", TemplateNpcParamId = 43110000, TemplateThinkParamId = 43110000, TemplateAtkParamBaseId = 4311000 },
+        new() { Name = "Soldier (Godrick c4311)", TemplateNpcParamId = 43110000, TemplateThinkParamId = 43110000, TemplateAtkParamBaseId = 4310000 },
         new() { Name = "Knight (Banished c3010)", TemplateNpcParamId = 30100000, TemplateThinkParamId = 30100000, TemplateAtkParamBaseId = 3010000 },
         new() { Name = "Elite (Crucible c2500)", TemplateNpcParamId = 25000000, TemplateThinkParamId = 25000000, TemplateAtkParamBaseId = 2500000 },
         new() { Name = "Boss (Tree Sentinel c3251)", TemplateNpcParamId = 32510000, TemplateThinkParamId = 32510000, TemplateAtkParamBaseId = 3251000 }
     ];
 
-    // Core gameplay TAE event IDs shared safely across DS3 / SDT / ER / NR
-    private static readonly HashSet<int> ErSafeCoreTaeEvents =
-    [
-        0,   // JumpTable
-        1,   // InvokeAttackBehavior
-        2,   // InvokeBulletBehavior
-        5,   // InvokeCommonBehavior
-        16,  // Blend / AnimSpeed
-        24,  // EnableBlend
-        32,  // SetWeaponStyle
-        64,  // InvokeChrBehavior
-        66,  // AddSpEffect
-        67,  // AddSpEffectMultiplayer
-        96,  // SpawnOneShotFFX
-        112, // SpawnRecurringFFX
-        128, // PlaySound_CenterBody
-        129, // PlaySound_ByDummyPoly
-        130, // PlaySound_ByDummyPoly_PlayerVoice
-        131, // PlaySound_Weapon
-        144, // InvokeThrow
-        193, // SetOpacityKeyframe
-        224, // SetTurnSpeed
-        225, // SetFixedRotationDirection
-        226, // SetLockOnPoint
-        228, // RagdollReviveTime
-        232, // AllowVerticalAim
-        300, // ActivateJumpTableEarly
-        301, // ConditionalJumpTable
-        302, // AddSpEffect_DragonForm / Reset
-        304, // InvokeThrow
-        307, // InvokePCBehavior
-        308, // InvokeDirectionLock
-        320, // PlayerLockOn
-        331, // SetSpEffect_Conditional
-        500, // RootMotionScale
-        600, // EnableFootIK
-        700, // EnableTwistModifier
-        703, // FixedRotationDirection
-        705, // FacingAngleCorrection
-        712, // SetDamageLevel
-        715, // HideModelMask
-        760  // EnableBehaviorData
-    ];
+    private static HavokProfile SourceHavokProfile(ERPortSourceGame source) => source switch
+    {
+        ERPortSourceGame.DS3 => HavokProfile.DS3,
+        ERPortSourceGame.Nightreign => HavokProfile.NR,
+        ERPortSourceGame.Sekiro => HavokProfile.SDT,
+        _ => throw new NotSupportedException($"Unsupported source game for character HKX: {source}.")
+    };
 
     public static byte[] UpgradeHavokToEr2018(
         byte[] sourceHkxBytes,
@@ -192,22 +157,33 @@ public static class ERCrossGameCharacterPortService
         HavokCompendium sourceCompendium,
         HavokCompendium targetErCompendium,
         string fallbackSkeletonName = "Master",
-        string overrideSkeletonName = null)
+        string overrideSkeletonName = null,
+        Havok.hk2018.hkaSkeleton targetSkeleton = null,
+        Action<string> reportLoss = null)
     {
         if (sourceHkxBytes == null || sourceHkxBytes.Length == 0)
             throw new ArgumentException("Source HKX bytes cannot be empty.", nameof(sourceHkxBytes));
 
         var raw = DCX.Is(sourceHkxBytes) ? DCX.Decompress(sourceHkxBytes).ToArray() : sourceHkxBytes;
-        var profile = sourceGame == ERPortSourceGame.DS3 ? HavokProfile.DS3 : HavokProfile.NR;
+        var profile = SourceHavokProfile(sourceGame);
+        var header = HavokFile.Sniff(raw);
+        if (header.UsesCompendium && sourceCompendium?.Ids.Contains(header.CompendiumRef) != true)
+            throw new InvalidDataException($"Missing HKX compendium {header.CompendiumRef}. Include the matching .compendium from the source anibnd.");
+        if (header.Sdk is not (HavokSdk.Hk2014 or HavokSdk.Hk2018) || header.BigEndian)
+            throw new NotSupportedException($"Unsupported {sourceGame} HKX ({header}). Use a DS3 2014 or Nightreign 2018 PC animation, or disable animation upgrade for a model-only import.");
         var doc = HavokFile.Read(raw, profile, sourceCompendium);
 
         Havok.hk2018.hkRootLevelContainer erRoot;
         if (doc.Root is Havok.hk2014.hkRootLevelContainer hk14Root)
         {
+            foreach (var variant in hk14Root.m_namedVariants.Where(v => v.m_variant is not Havok.hk2014.hkaAnimationContainer))
+                reportLoss?.Invoke($"Dropped non-animation variant {variant.m_className}.");
             erRoot = ConvertHk2014RootToHk2018(hk14Root, fallbackSkeletonName, overrideSkeletonName);
         }
         else if (doc.Root is Havok.hk2018.hkRootLevelContainer hk18Root)
         {
+            foreach (var variant in hk18Root.m_namedVariants.Where(v => v.m_variant is not Havok.hk2018.hkaAnimationContainer))
+                reportLoss?.Invoke($"Dropped non-animation variant {variant.m_className}.");
             // Clone into fresh ER hk2018 instances so no NR compendium/TYPE metadata sticks
             erRoot = CloneHk2018RootCleanly(hk18Root, fallbackSkeletonName, overrideSkeletonName);
         }
@@ -218,6 +194,9 @@ public static class ERCrossGameCharacterPortService
 
         if (erRoot.m_namedVariants.Count == 0)
             return null;
+
+        foreach (var variant in erRoot.m_namedVariants)
+            ERCharacterHavokValidator.Validate((Havok.hk2018.hkaAnimationContainer)variant.m_variant, targetSkeleton);
 
         var serializer = new HavokTagfileSerializer(HavokFile.ClassSetFor(HavokProfile.ER), TagfileDialect.Hk2018);
         if (targetErCompendium != null)
@@ -260,7 +239,7 @@ public static class ERCrossGameCharacterPortService
 
         foreach (var skel in src.m_skeletons)
         {
-            if (skel == null) continue;
+            if (skel == null) throw new InvalidDataException("Missing source skeleton.");
             var erSkel = new Havok.hk2018.hkaSkeleton
             {
                 m_name = !string.IsNullOrWhiteSpace(overrideSkeletonName) ? overrideSkeletonName : skel.m_name,
@@ -303,22 +282,21 @@ public static class ERCrossGameCharacterPortService
 
         foreach (var anim in src.m_animations)
         {
-            if (anim == null) continue;
+            if (anim == null) throw new InvalidDataException("Missing source animation.");
             var erAnim = ConvertAnimation2014To2018(anim);
-            if (erAnim != null)
-            {
-                animMap[anim] = erAnim;
-                dst.m_animations.Add(erAnim);
-            }
+            animMap[anim] = erAnim;
+            dst.m_animations.Add(erAnim);
         }
 
         foreach (var binding in src.m_bindings)
         {
-            if (binding == null) continue;
-            Havok.hk2018.hkaAnimation boundAnim = null;
-            if (binding.m_animation != null && !animMap.TryGetValue(binding.m_animation, out boundAnim))
+            if (binding?.m_animation == null)
+                throw new InvalidDataException("Animation track binding is missing its clip.");
+            if (!animMap.TryGetValue(binding.m_animation, out var boundAnim))
             {
                 boundAnim = ConvertAnimation2014To2018(binding.m_animation);
+                animMap[binding.m_animation] = boundAnim;
+                dst.m_animations.Add(boundAnim);
             }
 
             dst.m_bindings.Add(new Havok.hk2018.hkaAnimationBinding
@@ -339,6 +317,8 @@ public static class ERCrossGameCharacterPortService
 
     private static Havok.hk2018.hkaAnimation ConvertAnimation2014To2018(Havok.hk2014.hkaAnimation src)
     {
+        if (src.m_extractedMotion is not (null or Havok.hk2014.hkaDefaultAnimatedReferenceFrame))
+            throw new NotSupportedException($"Unsupported root motion {src.m_extractedMotion.GetType().Name}. Supply hkaDefaultAnimatedReferenceFrame.");
         Havok.hk2018.hkaAnimatedReferenceFrame erMotion = null;
         if (src.m_extractedMotion is Havok.hk2014.hkaDefaultAnimatedReferenceFrame srcMotion)
         {
@@ -416,7 +396,7 @@ public static class ERCrossGameCharacterPortService
             return dst;
         }
 
-        return null;
+        throw new NotSupportedException($"Unsupported DS3 animation {src.GetType().Name}. Supply a spline or interleaved animation.");
     }
 
     private static Havok.hk2018.hkRootLevelContainer CloneHk2018RootCleanly(
@@ -434,7 +414,7 @@ public static class ERCrossGameCharacterPortService
 
                 foreach (var skel in srcAnim.m_skeletons)
                 {
-                    if (skel == null) continue;
+                    if (skel == null) throw new InvalidDataException("Missing source skeleton.");
                     var erSkel = new Havok.hk2018.hkaSkeleton
                     {
                         m_name = !string.IsNullOrWhiteSpace(overrideSkeletonName) ? overrideSkeletonName : skel.m_name,
@@ -453,21 +433,22 @@ public static class ERCrossGameCharacterPortService
 
                 foreach (var anim in srcAnim.m_animations)
                 {
-                    if (anim == null) continue;
+                    if (anim == null) throw new InvalidDataException("Missing source animation.");
                     var cloned = CloneHk2018Animation(anim);
-                    if (cloned != null)
-                    {
-                        animMap[anim] = cloned;
-                        dstAnim.m_animations.Add(cloned);
-                    }
+                    animMap[anim] = cloned;
+                    dstAnim.m_animations.Add(cloned);
                 }
 
                 foreach (var binding in srcAnim.m_bindings)
                 {
-                    if (binding == null) continue;
-                    Havok.hk2018.hkaAnimation boundAnim = null;
-                    if (binding.m_animation != null && !animMap.TryGetValue(binding.m_animation, out boundAnim))
+                    if (binding?.m_animation == null)
+                        throw new InvalidDataException("Animation track binding is missing its clip.");
+                    if (!animMap.TryGetValue(binding.m_animation, out var boundAnim))
+                    {
                         boundAnim = CloneHk2018Animation(binding.m_animation);
+                        animMap[binding.m_animation] = boundAnim;
+                        dstAnim.m_animations.Add(boundAnim);
+                    }
 
                     dstAnim.m_bindings.Add(new Havok.hk2018.hkaAnimationBinding
                     {
@@ -495,6 +476,8 @@ public static class ERCrossGameCharacterPortService
 
     private static Havok.hk2018.hkaAnimation CloneHk2018Animation(Havok.hk2018.hkaAnimation src)
     {
+        if (src.m_extractedMotion is not (null or Havok.hk2018.hkaDefaultAnimatedReferenceFrame))
+            throw new NotSupportedException($"Unsupported root motion {src.m_extractedMotion.GetType().Name}. Supply hkaDefaultAnimatedReferenceFrame.");
         Havok.hk2018.hkaAnimatedReferenceFrame erMotion = null;
         if (src.m_extractedMotion is Havok.hk2018.hkaDefaultAnimatedReferenceFrame srcMotion)
         {
@@ -559,194 +542,7 @@ public static class ERCrossGameCharacterPortService
             return dst;
         }
 
-        return null;
-    }
-
-    public static TAE RemapTaeToEldenRing(
-        TAE sourceTae,
-        string targetChrId,
-        ERTaeRemapOptions options,
-        out ERTaeRemapStats stats,
-        ERPortSourceGame sourceGame = ERPortSourceGame.DS3)
-    {
-        ArgumentNullException.ThrowIfNull(sourceTae);
-        options ??= new ERTaeRemapOptions();
-        stats = new ERTaeRemapStats();
-
-        var normChr = NormalizeChrId(targetChrId);
-        int chrNum = int.TryParse(normChr.TrimStart('c'), out int parsedChr) ? parsedChr : 8500;
-        bool srcBigEndian = sourceTae.BigEndian;
-
-        var erTae = new TAE
-        {
-            Format = TAE.TAEFormat.SDT,
-            BigEndian = false,
-            ID = 200000 + chrNum,
-            Flags = [1, 0, 1, 2, 2, 1, 1, 1],
-            SkeletonName = "skeleton.hkt",
-            SibName = $"{normChr}.sib",
-            EventBank = 36,
-            Compression = DCX.Type.None,
-            Animations = new List<TAE.Animation>()
-        };
-
-        foreach (var srcAnim in sourceTae.Animations)
-        {
-            stats.AnimationCount++;
-            var animName = string.IsNullOrEmpty(srcAnim.AnimFileName)
-                ? ""
-                : Path.ChangeExtension(srcAnim.AnimFileName, ".hkt");
-            var dstAnim = new TAE.Animation(
-                srcAnim.ID,
-                srcAnim.MiniHeader ?? new TAE.Animation.AnimMiniHeader.Standard(),
-                animName)
-            {
-                Events = new List<TAE.Event>(),
-                EventGroups = new List<TAE.EventGroup>()
-            };
-
-            var groupMap = new Dictionary<TAE.EventGroup, TAE.EventGroup>(ReferenceEqualityComparer.Instance);
-            if (srcAnim.EventGroups != null)
-            {
-                foreach (var srcGrp in srcAnim.EventGroups)
-                {
-                    var dstGrp = new TAE.EventGroup(srcGrp.GroupType);
-                    groupMap[srcGrp] = dstGrp;
-                    dstAnim.EventGroups.Add(dstGrp);
-                }
-            }
-
-            if (srcAnim.Events != null)
-            {
-                foreach (var srcEv in srcAnim.Events)
-                {
-                    if (options.StripIncompatibleEvents && !ErSafeCoreTaeEvents.Contains(srcEv.Type))
-                    {
-                        stats.StrippedEventCount++;
-                        stats.StrippedEventTypes.Add(srcEv.Type);
-                        continue;
-                    }
-
-                    var rawBytes = srcEv.GetParameterBytes(srcBigEndian);
-                    var paramBytes = rawBytes != null ? (byte[])rawBytes.Clone() : Array.Empty<byte>();
-
-                    if (sourceGame == ERPortSourceGame.DS3 && options.StripIncompatibleEvents && srcEv.Type is 96 or 112)
-                    {
-                        if (options.FallbackFfxId <= 0)
-                        {
-                            stats.StrippedEventCount++;
-                            stats.StrippedEventTypes.Add(srcEv.Type);
-                            continue;
-                        }
-                    }
-
-                    if (options.RemapSoundsToFallback && srcEv.Type is 128 or 129 or 130 or 131 && paramBytes.Length >= 8)
-                    {
-                        // Sound ID is stored at offset 4 (s32 SoundID) in standard PlaySound events
-                        int soundId = BitConverter.ToInt32(paramBytes, 4);
-                        if (soundId != options.FallbackSoundId && soundId > 0)
-                        {
-                            BitConverter.TryWriteBytes(paramBytes.AsSpan(4, 4), options.FallbackSoundId);
-                            stats.RemappedSoundCount++;
-                        }
-                    }
-
-                    if (options.StripUnmappedVfx && srcEv.Type is 96 or 112 && paramBytes.Length >= 4)
-                    {
-                        if (options.FallbackFfxId <= 0)
-                        {
-                            stats.StrippedEventCount++;
-                            stats.StrippedEventTypes.Add(srcEv.Type);
-                            continue;
-                        }
-                        BitConverter.TryWriteBytes(paramBytes.AsSpan(0, 4), options.FallbackFfxId);
-                        stats.RemappedVfxCount++;
-                    }
-
-                    if (sourceGame == ERPortSourceGame.DS3)
-                    {
-                        paramBytes = NormalizeDs3TaeEventBytesForEr(srcEv.Type, paramBytes);
-                    }
-
-                    var dstEv = new TAE.Event(srcEv.StartTime, srcEv.EndTime, srcEv.Type, srcEv.Unk04, paramBytes, false);
-                    if (srcEv.Group != null && groupMap.TryGetValue(srcEv.Group, out var mappedGroup))
-                    {
-                        dstEv.Group = mappedGroup;
-                    }
-                    else
-                    {
-                        var fallbackGrp = new TAE.EventGroup(srcEv.Type);
-                        dstAnim.EventGroups.Add(fallbackGrp);
-                        dstEv.Group = fallbackGrp;
-                    }
-
-                    dstAnim.Events.Add(dstEv);
-                    stats.KeptEventCount++;
-                }
-            }
-
-            erTae.Animations.Add(dstAnim);
-        }
-
-        // ER Havok behavior graphs start in default idle a000_000000 (TAE ID 0); synthesize if source chr omitted it
-        if (erTae.Animations.Count > 0 && !erTae.Animations.Any(a => a.ID == 0))
-        {
-            var idle0 = new TAE.Animation(0, new TAE.Animation.AnimMiniHeader.Standard(), "a000_000000.hkt")
-            {
-                Events = new List<TAE.Event>(),
-                EventGroups = new List<TAE.EventGroup>()
-            };
-
-            var idle20 = erTae.Animations.FirstOrDefault(a => a.ID == 20);
-            if (idle20?.Events != null)
-            {
-                foreach (var srcEv in idle20.Events)
-                {
-                    if (srcEv.Type is not (16 or 224))
-                        continue;
-                    var rawBytes = srcEv.GetParameterBytes(false);
-                    var grp = new TAE.EventGroup(srcEv.Type);
-                    idle0.EventGroups.Add(grp);
-                    idle0.Events.Add(new TAE.Event(srcEv.StartTime, srcEv.EndTime, srcEv.Type, srcEv.Unk04, (byte[])rawBytes.Clone(), false)
-                    {
-                        Group = grp
-                    });
-                }
-            }
-
-            erTae.Animations.Insert(0, idle0);
-        }
-
-        return erTae;
-    }
-
-    private static byte[] NormalizeDs3TaeEventBytesForEr(int eventType, byte[] paramBytes)
-    {
-        if (paramBytes == null)
-            return Array.Empty<byte>();
-
-        // Clamp/pad parameter buffers whose DS3 struct size differs from ER EventBank 36
-        switch (eventType)
-        {
-            case 1 when paramBytes.Length > 24:
-                return paramBytes[..24];
-            case 16 when paramBytes.Length > 8:
-                return paramBytes[..8];
-            case 96 or 112 when paramBytes.Length < 24:
-            {
-                var padded = new byte[24];
-                Array.Copy(paramBytes, padded, paramBytes.Length);
-                return padded;
-            }
-            case 193 when paramBytes.Length < 16:
-            {
-                var padded = new byte[16];
-                Array.Copy(paramBytes, padded, paramBytes.Length);
-                return padded;
-            }
-            default:
-                return paramBytes;
-        }
+        throw new NotSupportedException($"Unsupported Nightreign animation {src.GetType().Name}. Supply a spline or interleaved animation.");
     }
 
     public static List<string> ScaffoldEnemyParams(
@@ -829,11 +625,8 @@ public static class ERCrossGameCharacterPortService
 
             if (usedModelMasks != null && usedModelMasks.Count > 0)
             {
-                foreach (var mask in usedModelMasks)
-                {
-                    if (mask >= 0 && mask < 32)
-                        SetCellIfExists(row, $"modelDispMask{mask}", (byte)1);
-                }
+                for (int mask = 0; mask < 32; mask++)
+                    SetCellIfExists(row, $"modelDispMask{mask}", (byte)(usedModelMasks.Contains(mask) ? 1 : 0));
             }
             else
             {
@@ -894,13 +687,19 @@ public static class ERCrossGameCharacterPortService
             && paramsByName.TryGetValue("BehaviorParam", out var bpParam)
             && paramsByName.TryGetValue("AtkParam_Npc", out var atkNpcParam))
         {
-            int templateBehId = 200000000 + templateChrNum * 10000 + 100;
-            int templateAtkId = templateChrNum * 1000 + 100;
-            var fallbackBehId = bpParam.Rows.FirstOrDefault(r => r.ID >= 200000000 && r["refType"] is { } rtCell && rtCell.Value is byte rt && rt == 0)?.ID
-                ?? bpParam.Rows[0].ID;
-            var fallbackAtkId = atkNpcParam.Rows.FirstOrDefault(r => r.ID >= 1000000)?.ID ?? atkNpcParam.Rows[0].ID;
-            int resolvedBehTmpl = bpParam.Rows.Any(r => r.ID == templateBehId) ? templateBehId : fallbackBehId;
-            int resolvedAtkTmpl = atkNpcParam.Rows.Any(r => r.ID == templateAtkId) ? templateAtkId : fallbackAtkId;
+            // Shared variants (notably c4311 -> c4310) do not derive their attack IDs from the model number.
+            int variation = Convert.ToInt32(npcParam?[template.TemplateNpcParamId]?["behaviorVariationId"]?.Value);
+            if (variation <= 0) variation = templateChrNum * 10;
+            int templateBase = checked(200000000 + variation * 1000);
+            var melee = bpParam.Rows.Where(r => r.ID >= templateBase && r.ID < templateBase + 1000
+                && Convert.ToInt32(r["refType"].Value.Value) == 0).OrderByDescending(r => r.ID == templateBase + 100).FirstOrDefault();
+            if (melee == null)
+                throw new InvalidDataException($"No ER melee BehaviorParam for variation {variation}. Choose another NPC template.");
+            int resolvedBehTmpl = melee.ID;
+            int resolvedAtkTmpl = Convert.ToInt32(melee["refId"].Value.Value);
+            if (resolvedAtkTmpl <= 0) resolvedAtkTmpl = template.TemplateAtkParamBaseId + 100;
+            if (!atkNpcParam.ContainsRow(resolvedAtkTmpl))
+                throw new InvalidDataException($"BehaviorParam[{resolvedBehTmpl}] requires missing AtkParam_Npc[{resolvedAtkTmpl}].");
             float scaledHitRadius = bodyMetrics != null ? Math.Clamp(bodyMetrics.HitRadius * 0.65f, 0.5f, 2.2f) : -1f;
 
             foreach (int judgeId in sortedJudgeIds)
@@ -944,100 +743,137 @@ public static class ERCrossGameCharacterPortService
         return updated;
     }
 
-    public static ERCharacterIdAllocation AllocateNextFreeCustomChrId(
-        ProjectEntry erProject,
-        int startChrNum = 8500)
+    public static ERCharacterIdAllocation AllocateNextFreeCustomChrId(ProjectEntry erProject, int startChrNum = 8500)
     {
-        int start = Math.Clamp(startChrNum, 8000, 9899);
-        var vanillaFs = erProject?.VFS?.VanillaFS;
-        var projectFs = erProject?.VFS?.ProjectFS;
-        var paramsByName = erProject?.Handler?.ParamData?.PrimaryBank?.Params;
-
-        for (int chrNum = start; chrNum <= 9899; chrNum++)
+        for (int n = Math.Clamp(startChrNum, 8000, 9899); n <= 9899; n++)
         {
-            string chrId = $"c{chrNum:D4}";
-            int npcId = chrNum * 10000;
-            int goalId = chrNum * 100;
-            int behVarId = chrNum * 10;
-
-            var chrVfs = $"/chr/{chrId}.chrbnd.dcx";
-            var luaVfs = $"/script/{goalId:D6}_battle.luabnd.dcx";
-
-            if (vanillaFs != null && (vanillaFs.FileExists(chrVfs) || vanillaFs.FileExists(luaVfs)))
-                continue;
-            if (projectFs != null && (projectFs.FileExists(chrVfs) || projectFs.FileExists(luaVfs)))
-                continue;
-
-            if (paramsByName != null)
-            {
-                if (paramsByName.TryGetValue("ChrModelParam", out var cmp) && cmp.Rows.Any(r => r.ID == chrNum))
-                    continue;
-                if (paramsByName.TryGetValue("NpcParam", out var np) && np.Rows.Any(r => r.ID == npcId))
-                    continue;
-                if (paramsByName.TryGetValue("NpcThinkParam", out var tp) && tp.Rows.Any(r => r.ID == npcId))
-                    continue;
-            }
-
-            return new ERCharacterIdAllocation(chrId, chrNum, npcId, npcId, goalId, behVarId);
+            var id = $"c{n:D4}";
+            var conflict = CheckTargetChrIdConflict(erProject, id, n * 10000, n * 10000, n * 100);
+            if (!conflict.IsVanillaCharacter && !conflict.ExistsInProject && !conflict.ParamRowExists)
+                return new(id, n, n * 10000, n * 10000, n * 100, n * 10);
         }
-
-        const int fallback = 9900;
-        return new ERCharacterIdAllocation($"c{fallback:D4}", fallback, fallback * 10000, fallback * 10000, fallback * 100, fallback * 10);
+        throw new InvalidOperationException("No free custom ID in the requested range through c9899. Choose another starting ID.");
     }
 
     public static ERCharacterIdConflictInfo CheckTargetChrIdConflict(
-        ProjectEntry erProject,
-        string targetChrId,
-        int npcParamId,
-        int thinkParamId,
-        int battleGoalId)
+        ProjectEntry erProject, string targetChrId, int npcParamId, int thinkParamId, int battleGoalId)
     {
-        var normChr = NormalizeChrId(targetChrId);
-        if (string.IsNullOrEmpty(normChr))
-            return new ERCharacterIdConflictInfo(false, false, false, false, "Enter a valid target ChrID (e.g. c8500).");
+        var id = NormalizeChrId(targetChrId);
+        if (id.Length == 0 || npcParamId <= 0 || thinkParamId <= 0 || battleGoalId is < 0 or > 999999)
+            return new(false, false, false, false, "Enter a four-digit ChrID, positive param IDs and a goal ID from 1 to 999999 (0 derives it).");
 
-        var vanillaFs = erProject?.VFS?.VanillaFS;
-        var projectFs = erProject?.VFS?.ProjectFS;
-        var paramsByName = erProject?.Handler?.ParamData?.PrimaryBank?.Params;
-
-        int chrNum = int.TryParse(normChr.TrimStart('c'), out int p) ? p : 8500;
-        int effGoalId = battleGoalId > 0 ? battleGoalId : chrNum * 100;
-
-        var chrVfs = $"/chr/{normChr}.chrbnd.dcx";
-        var luaVfs = $"/script/{effGoalId:D6}_battle.luabnd.dcx";
-
-        bool isVanilla = vanillaFs != null && (vanillaFs.FileExists(chrVfs) || vanillaFs.FileExists(luaVfs));
-        bool chrInProject = projectFs != null && projectFs.FileExists(chrVfs);
-        bool luaInProject = projectFs != null && projectFs.FileExists(luaVfs);
-
-        bool paramRowExists = false;
-        if (paramsByName != null)
+        int n = int.Parse(id[1..], CultureInfo.InvariantCulture);
+        int goal = battleGoalId == 0 ? n * 100 : battleGoalId;
+        var lua = $"/script/{goal:D6}_battle.luabnd.dcx";
+        string[] files = [$"/chr/{id}.chrbnd.dcx", $"/chr/{id}.anibnd.dcx", $"/chr/{id}.behbnd.dcx",
+            $"/chr/{id}_h.texbnd.dcx", $"/chr/{id}_l.texbnd.dcx", $"/chr/{id}.texbnd.dcx", $"/action/script/{id}.hks", lua];
+        var vanilla = erProject?.VFS?.VanillaFS;
+        var project = erProject?.VFS?.ProjectFS;
+        bool occupied = project != null && (files.Any(path => project.FileExists(path)) || project.FileExists(ERPortedEnemy.PathFor(id)));
+        var banks = erProject?.Handler?.ParamData;
+        bool HasRows(IReadOnlyDictionary<string, Param> tables)
         {
-            if (paramsByName.TryGetValue("NpcParam", out var np) && np.Rows.Any(r => r.ID == npcParamId))
-                paramRowExists = true;
-            if (!paramRowExists && paramsByName.TryGetValue("NpcThinkParam", out var tp) && tp.Rows.Any(r => r.ID == thinkParamId))
-                paramRowExists = true;
+            if (tables == null) return false;
+            return (tables.TryGetValue("ChrModelParam", out var model) && model.ContainsRow(n))
+                || (tables.TryGetValue("NpcParam", out var npc) && npc.ContainsRow(npcParamId))
+                || (tables.TryGetValue("NpcThinkParam", out var think) && (think.ContainsRow(thinkParamId)
+                    || think.Rows.Any(r => r["battleGoalID"] is { } cell && Convert.ToInt32(cell.Value) == goal)))
+                || (tables.TryGetValue("BehaviorParam", out var beh) && beh.Rows.Any(r => r.ID / 1000 == 200000 + n * 10))
+                || (tables.TryGetValue("AtkParam_Npc", out var atk) && atk.Rows.Any(r => r.ID / 1000 == n));
+        }
+        bool stock = (vanilla != null && files.Any(path => vanilla.FileExists(path))) || HasRows(banks?.VanillaBank?.Params);
+        bool rows = HasRows(banks?.PrimaryBank?.Params);
+        var message = stock ? $"Refused to replace vanilla ER data for {id} or goal {goal}. Choose Auto Next Free ID."
+            : occupied || rows ? $"A file or param row for {id} / goal {goal} already exists. Pick a free ID or overwrite the same M5 import."
+            : $"Available: {id} (NPC {npcParamId}, Think {thinkParamId}, Goal {goal}).";
+        return new(stock, occupied, rows, project?.FileExists(lua) == true, message);
+    }
+
+    private static (List<(string Name, TPF Tpf)> High, List<(string Name, TPF Tpf)> Low)
+        ResolveCharacterTextures(ERCrossGameSourceMount mount, string srcChr,
+            List<(string Name, TPF Tpf)> embedded, HashSet<string> references,
+            ERCharacterPortResult result, System.Threading.CancellationToken token)
+    {
+        List<(string Name, TPF Tpf)> Read(string file)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = $"/chr/{file}.dcx";
+            var bytes = mount.ReadFileBytes(path);
+            if (bytes == null) return [];
+            try
+            {
+                return ERCrossGameFlverMaterialConverter.ExtractAndNormalizeTpfsFromBinder(bytes, out _);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException($"Cannot read character textures from '{path}': {ex.Message}", ex);
+            }
         }
 
-        string msg;
-        if (isVanilla)
-            msg = $"CONFLICT: {normChr} is a vanilla Elden Ring character. Use Auto Next Free ID so you do not replace vanilla enemies.";
-        else if (chrInProject || luaInProject)
-            msg = $"Existing custom character {normChr} already present in mod project. Click Auto Next Free ID or enable Overwrite.";
-        else
-            msg = $"Safe standalone custom ID: {normChr} (Npc {npcParamId}, Goal {effGoalId}, BehVar {chrNum * 10}).";
+        var high = Read($"{srcChr}_h.texbnd");
+        var low = Read($"{srcChr}_l.texbnd");
+        var common = Read($"{srcChr}.texbnd");
+        high.AddRange(common);
+        low.AddRange(common);
+        high.AddRange(embedded);
+        low.AddRange(embedded);
 
-        return new ERCharacterIdConflictInfo(isVanilla, chrInProject || luaInProject, paramRowExists, luaInProject, msg);
+        // DS3 c5010 references c5019_* in an independent texture binder. Follow the
+        // converted samplers before falling back to a variant's conventional base ID.
+        var missing = new HashSet<string>(references, StringComparer.OrdinalIgnoreCase);
+        missing.ExceptWith(high.Concat(low).SelectMany(p => p.Tpf.Textures).Select(t => t.Name));
+        var owners = missing.Where(s => s.Length >= 5 && s[0] is 'c' or 'C' && s[1..5].All(char.IsAsciiDigit))
+            .Select(s => s[..5].ToLowerInvariant()).Distinct().Order().ToList();
+        var baseChr = srcChr[..4] + "0";
+        if (srcChr != baseChr && !owners.Contains(baseChr))
+            owners.Add(baseChr);
+
+        foreach (var owner in owners)
+        {
+            if (missing.Count == 0) break;
+            if (owner == srcChr) continue;
+            var needed = missing.Where(s => owner == baseChr || s.StartsWith(owner, StringComparison.OrdinalIgnoreCase))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (needed.Count == 0) continue;
+
+            // A shared package can contain many unrelated characters. Only take referenced
+            // names, including their low-detail counterparts, without replacing local data.
+            void AddShared(string file, bool useHigh, bool useLow)
+            {
+                foreach (var (name, tpf) in Read(file))
+                {
+                    var selected = tpf.Textures.Where(t => needed.Contains(
+                        t.Name.EndsWith("_l", StringComparison.OrdinalIgnoreCase) ? t.Name[..^2] : t.Name)).ToList();
+                    if (selected.Count == 0) continue;
+                    var package = (name, new TPF { Textures = selected });
+                    if (useHigh) high.Add(package);
+                    if (useLow) low.Add(package);
+                    missing.ExceptWith(selected.Select(t => t.Name));
+                }
+            }
+
+            int before = missing.Count;
+            AddShared($"{owner}_h.texbnd", true, false);
+            AddShared($"{owner}_l.texbnd", false, true);
+            AddShared($"{owner}.texbnd", true, true);
+            if (missing.Overlaps(needed))
+                AddShared($"{owner}.chrbnd", true, true);
+            if (missing.Count < before)
+                result.Notes.Add($"Resolved {before - missing.Count} shared texture(s) from {owner} for {srcChr}.");
+        }
+        return (high, low);
     }
 
     public static ERCharacterPortResult PortEnemyToEldenRing(
         ProjectEntry erProject,
         ERCharacterPortRequest request,
         MapEditorView activeMapView = null,
-        MapContainer activeMap = null)
+        MapContainer activeMap = null,
+        Action<Action> publish = null,
+        System.Threading.CancellationToken token = default)
     {
         var result = new ERCharacterPortResult();
-        if (erProject?.VFS?.ProjectFS == null || request == null)
+        if (erProject?.VFS?.ProjectFS == null || erProject.Locator == null || request == null)
         {
             result.Error = "No active writable Elden Ring project loaded.";
             return result;
@@ -1051,25 +887,34 @@ public static class ERCrossGameCharacterPortService
             return result;
         }
 
-        int chrNum = int.TryParse(dstChr.TrimStart('c'), out int parsedChrNum) ? parsedChrNum : 8500;
-        int battleGoalId = request.TargetBattleGoalId > 0 ? request.TargetBattleGoalId : chrNum * 100;
-        var conflict = CheckTargetChrIdConflict(erProject, dstChr, request.TargetNpcParamId, request.TargetThinkParamId, battleGoalId);
-        if (conflict.IsVanillaCharacter && !request.AllowReplaceVanillaId)
+        int chrNum = int.Parse(dstChr[1..], CultureInfo.InvariantCulture);
+        int battleGoalId = request.TargetBattleGoalId == 0 ? chrNum * 100 : request.TargetBattleGoalId;
+        if (request.TargetNpcParamId <= 0 || request.TargetThinkParamId <= 0 || battleGoalId is <= 0 or > 999999)
         {
-            var suggested = AllocateNextFreeCustomChrId(erProject);
-            result.Error = $"Refused to replace vanilla ER character '{dstChr}'. Pick a separate custom ID (suggested: {suggested.ChrId}).";
-            return result;
-        }
-        if (conflict.ExistsInProject && !request.AllowOverwriteExistingId)
-        {
-            var suggested = AllocateNextFreeCustomChrId(erProject);
-            result.Error = $"Target ID '{dstChr}' / Goal '{battleGoalId}' already exists in this project. Use Auto Next Free ID (suggested: {suggested.ChrId}) or enable Overwrite.";
+            result.Error = "Enter positive NPC and think IDs and a battle goal between 1 and 999999.";
             return result;
         }
 
         try
         {
-            using var mount = ERCrossGameSourceMount.Open(request.SourceGame, request.SourceDirectory);
+            var conflict = CheckTargetChrIdConflict(erProject, dstChr, request.TargetNpcParamId, request.TargetThinkParamId, battleGoalId);
+            var prior = ERPortedEnemy.Read(erProject, dstChr);
+            if (conflict.IsVanillaCharacter || ((conflict.ExistsInProject || conflict.ParamRowExists)
+                && (!request.AllowOverwriteExistingId || prior == null || prior.NpcId != request.TargetNpcParamId
+                    || prior.ThinkId != request.TargetThinkParamId || prior.Goal != battleGoalId)))
+                throw new InvalidOperationException(conflict.Message);
+            if (request.SpawnInActiveMap && (activeMap == null || activeMapView == null || activeMapView.Project != erProject))
+                throw new InvalidOperationException("Select a loaded ER map before requesting a spawn.");
+            if ((!request.UpgradeHavokSkeletonAndAnims || !request.RemapTae) && (request.AttachAiScript || request.ScaffoldParams || request.SpawnInActiveMap))
+                throw new InvalidOperationException("Enable Havok and TAE conversion for gameplay, or disable params, AI and spawn for a model-only export.");
+            if (request.SpawnInActiveMap && !request.ScaffoldParams)
+                throw new InvalidOperationException("Enable param scaffolding before spawning a new enemy.");
+            if (request.ScaffoldParams && !request.AttachAiScript)
+                throw new InvalidOperationException("Enable the ER battle goal so the new think row has a registered script.");
+
+            var batch = new ERPortFileBatch(erProject, prior != null && request.AllowOverwriteExistingId);
+            using var mount = ERCrossGameSourceMount.Open(request.SourceGame, request.SourceDirectory, token);
+            batch.RejectSource(mount.RootDirectory);
             result.Warnings.AddRange(mount.MountWarnings);
 
             var chrBytes = mount.ReadFileBytes($"/chr/{srcChr}.chrbnd.dcx");
@@ -1081,9 +926,7 @@ public static class ERCrossGameCharacterPortService
 
             // 1. Convert chrbnd.dcx FLVER2s in memory first (id=300 ER physics HKX is synthesized after upgrading skeleton.hkx)
             var materialBank = erProject.Handler?.MaterialData?.PrimaryBank;
-            Func<string, MATBIN> nrSourceMatbinLookup = request.SourceGame == ERPortSourceGame.Nightreign
-                ? CreateLazyMatbinLookup(mount)
-                : null;
+            var sourceMaterialLookup = ERCrossGameFlverMaterialConverter.CreateSourceMaterialLookup(mount, request.SourceGame, result.Warnings);
             var embeddedTpfs = ERCrossGameFlverMaterialConverter.ExtractAndNormalizeTpfsFromBinder(chrBytes, out _);
             var flverMaterialMasks = new HashSet<int>();
             var referencedTextureStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1113,7 +956,7 @@ public static class ERCrossGameCharacterPortService
                             isCharacter: true,
                             materialBank,
                             fNotes,
-                            nrSourceMatbinLookup);
+                            sourceMaterialLookup);
                         result.Notes.AddRange(fNotes);
 
                         primaryConvertedFlver ??= flver;
@@ -1150,75 +993,42 @@ public static class ERCrossGameCharacterPortService
                 }
             }
 
+            token.ThrowIfCancellationRequested();
+            if (primaryConvertedFlver == null || !primaryConvertedFlver.Meshes.Any(m => m.Vertices.Count > 0))
+                throw new InvalidDataException($"{srcChr}.chrbnd.dcx has no renderable FLVER2 mesh.");
             var bodyMetrics = ERCharacterPhysicsBuilder.ComputeCharacterBodyMetrics(primaryConvertedFlver);
 
-            // 2. Port ER texture binders (_h.texbnd.dcx and _l.texbnd.dcx) from dedicated texbnds or chrbnd embedded TPFs (plus base-chr fallback)
-            var hiTpfs = new List<(string Name, TPF Tpf)>();
-            var loTpfs = new List<(string Name, TPF Tpf)>();
-
-            void AddTpfsFromVfs(string vfsPath, List<(string Name, TPF Tpf)> dest)
-            {
-                var texBytes = mount.ReadFileBytes(vfsPath);
-                if (texBytes != null && texBytes.Length > 0)
-                    dest.AddRange(ERCrossGameFlverMaterialConverter.ExtractAndNormalizeTpfsFromBinder(texBytes, out _));
-            }
-
-            AddTpfsFromVfs($"/chr/{srcChr}_h.texbnd.dcx", hiTpfs);
-            AddTpfsFromVfs($"/chr/{srcChr}.texbnd.dcx", hiTpfs);
-            hiTpfs.AddRange(embeddedTpfs);
-
-            AddTpfsFromVfs($"/chr/{srcChr}_l.texbnd.dcx", loTpfs);
-            AddTpfsFromVfs($"/chr/{srcChr}.texbnd.dcx", loTpfs);
-            loTpfs.AddRange(embeddedTpfs);
-
-            if (hiTpfs.Count == 0)
-                AddTpfsFromVfs($"/chr/{srcChr}_l.texbnd.dcx", hiTpfs);
-            if (loTpfs.Count == 0)
-                AddTpfsFromVfs($"/chr/{srcChr}_h.texbnd.dcx", loTpfs);
-
-            // Fallback for variant chr IDs (e.g. c3061 sharing base c3060 textures)
-            if (srcChr.Length == 5 && srcChr[0] == 'c' && char.IsDigit(srcChr[4]) && srcChr[4] != '0')
-            {
-                var baseChr = srcChr[..4] + "0";
-                var presentHi = new HashSet<string>(
-                    hiTpfs.SelectMany(t => t.Tpf.Textures.Select(x => x.Name)),
-                    StringComparer.OrdinalIgnoreCase);
-
-                bool missingAnyReferenced = referencedTextureStems.Any(stem => !presentHi.Contains(stem));
-                if (hiTpfs.Count == 0 || missingAnyReferenced)
-                {
-                    AddTpfsFromVfs($"/chr/{baseChr}_h.texbnd.dcx", hiTpfs);
-                    AddTpfsFromVfs($"/chr/{baseChr}.texbnd.dcx", hiTpfs);
-                    AddTpfsFromVfs($"/chr/{baseChr}_l.texbnd.dcx", loTpfs);
-                    AddTpfsFromVfs($"/chr/{baseChr}.texbnd.dcx", loTpfs);
-
-                    var baseChrBytes = mount.ReadFileBytes($"/chr/{baseChr}.chrbnd.dcx");
-                    if (baseChrBytes != null && baseChrBytes.Length > 0)
-                    {
-                        var baseEmbedded = ERCrossGameFlverMaterialConverter.ExtractAndNormalizeTpfsFromBinder(baseChrBytes, out _);
-                        hiTpfs.AddRange(baseEmbedded);
-                        loTpfs.AddRange(baseEmbedded);
-                    }
-                }
-            }
+            // 2. Collect local and shared textures before packing the two ER detail levels.
+            var (hiTpfs, loTpfs) = ResolveCharacterTextures(
+                mount, srcChr, embeddedTpfs, referencedTextureStems, result, token);
 
             if (hiTpfs.Count > 0 || loTpfs.Count > 0)
             {
-                if (hiTpfs.Count == 0) hiTpfs.AddRange(loTpfs);
-                if (loTpfs.Count == 0) loTpfs.AddRange(hiTpfs);
-
-                var packedHi = ERCrossGameFlverMaterialConverter.PackErChrTexBnd(dstChr, hiTpfs, "h");
-                var packedLo = ERCrossGameFlverMaterialConverter.PackErChrTexBnd(dstChr, loTpfs, "l");
+                var packedHi = ERCrossGameFlverMaterialConverter.PackErChrTexBnd(dstChr, hiTpfs.Concat(loTpfs).ToList(), "h", result.Warnings);
+                var packedLo = ERCrossGameFlverMaterialConverter.PackErChrTexBnd(dstChr, loTpfs.Concat(hiTpfs).ToList(), "l", result.Warnings);
+                foreach (var packed in new[] { packedHi, packedLo })
+                {
+                    using var binder = BND4.Read(packed);
+                    var textures = TPF.Read(binder.Files.Single().Bytes.ToArray()).Textures;
+                    foreach (var name in referencedTextureStems)
+                    {
+                        string expected = packed == packedLo ? name + "_l" : name;
+                        if (!textures.Any(t => string.Equals(t.Name, expected, StringComparison.OrdinalIgnoreCase)))
+                            result.Warnings.Add($"Missing texture {expected} in {binder.Files[0].Name}.");
+                    }
+                }
                 var texHighVfs = $"/chr/{dstChr}_h.texbnd.dcx";
                 var texLowVfs = $"/chr/{dstChr}_l.texbnd.dcx";
-                erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(texHighVfs), packedHi);
-                erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(texLowVfs), packedLo);
-                ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.ChrFiles, texHighVfs, $"{dstChr}_h", "texbnd");
-                ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.ChrFiles, texLowVfs, $"{dstChr}_l", "texbnd");
+                batch.Add(texHighVfs, packedHi);
+                batch.Add(texLowVfs, packedLo);
                 result.TexBndVfsPath = texHighVfs;
                 result.Notes.Add($"Packed {hiTpfs.Sum(t => t.Tpf.Textures.Count)} hi / {loTpfs.Sum(t => t.Tpf.Textures.Count)} lo texture(s) -> {texHighVfs} & {texLowVfs}.");
             }
 
+            else if (referencedTextureStems.Count != 0)
+                result.Warnings.Add($"No TPFs for referenced textures: {string.Join(", ", referencedTextureStems)}.");
+
+            token.ThrowIfCancellationRequested();
             // 3. Port anibnd.dcx (ER compendium + skeleton/anims hk2018 + TAE EventBank 36)
             if (srcChr.Length == 5 && srcChr[0] == 'c' && char.IsDigit(srcChr[4]) && srcChr[4] != '0')
             {
@@ -1229,17 +1039,37 @@ public static class ERCrossGameCharacterPortService
                 }
             }
 
-            string targetBehaviorSkeletonName = "Master";
+            Havok.hk2018.hkaSkeleton targetSkeleton = null;
             byte[] upgradedSkeletonBytes = null;
             HavokCompendium erAniCompendium = null;
             var availableAttackAnimIds = new List<int>();
             var taeAttackJudgeIds = new HashSet<int>();
 
-            var aniBytes = mount.ReadFileBytes($"/chr/{srcChr}.anibnd.dcx");
-            if (aniBytes != null && aniBytes.Length > 0)
+            if (request.UpgradeHavokSkeletonAndAnims)
             {
-                using var srcAniBnd = BND4.Read(aniBytes);
-                var erAniBnd = new BND4
+                // Use the same sibling discovery and base-first ordering as the animation viewer.
+                var paths = AnimationPackage.FindCharacterBinders(mount.VFS, $"/chr/{srcChr}.chrbnd.dcx", srcChr).ToArray();
+                if (paths.Length == 0)
+                    throw new InvalidDataException($"Missing /chr/{srcChr}.anibnd.dcx. Include the character's animation binder or disable animation upgrade for a model-only import.");
+                var sourceAniFiles = new List<BinderFile>();
+                foreach (var path in paths)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // Read from managed memory, so entries remain valid after the binder is disposed.
+                        using var binder = BND4.Read(mount.VFS.ReadFileOrThrow(path));
+                        sourceAniFiles.AddRange(binder.Files);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidDataException($"Cannot open animation binder '{path}'. {ex.Message}", ex);
+                    }
+                }
+                if (paths.Length > 1)
+                    result.Notes.Add($"Combined {paths.Length} animation binders for {srcChr}.");
+
+                using var erAniBnd = new BND4
                 {
                     Version = ERWorldCreatorConstants.ErBinderVersion,
                     Format = Binder.Format.IDs | Binder.Format.Names1 | Binder.Format.Names2 | Binder.Format.Compression,
@@ -1248,12 +1078,24 @@ public static class ERCrossGameCharacterPortService
                     Compression = ERWorldCreatorConstants.ErDcxType
                 };
 
-                HavokCompendium aniCompendium = null;
-                var compFile = srcAniBnd.Files.FirstOrDefault(f => f.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase));
-                if (compFile != null)
+                var sourceCompendia = new Dictionary<ulong, HavokCompendium>();
+                foreach (var compFile in sourceAniFiles.Where(f => f.ID == 7000000 || f.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase)))
                 {
-                    aniCompendium = HavokFile.ReadCompendium(compFile.Bytes.ToArray(),
-                        request.SourceGame == ERPortSourceGame.DS3 ? HavokProfile.DS3 : HavokProfile.NR);
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var raw = compFile.Bytes.ToArray();
+                        if (DCX.Is(raw)) raw = DCX.Decompress(raw).ToArray();
+                        var comp = HavokFile.ReadCompendium(raw, SourceHavokProfile(request.SourceGame));
+                        foreach (var id in comp.Ids)
+                            if (!sourceCompendia.TryAdd(id, comp) &&
+                                !sourceCompendia[id].TypeSectionBytes.AsSpan().SequenceEqual(comp.TypeSectionBytes))
+                                throw new InvalidDataException($"Conflicting type tables for compendium ID {id}. Use matching source animation binders.");
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidDataException($"Cannot load source compendium '{compFile.Name}'. {ex.Message}", ex);
+                    }
                 }
 
                 bool hasErCompendium = TryLoadVanillaErAnimCompendium(erProject, out var erCompBytes, out var erCompendium);
@@ -1268,76 +1110,87 @@ public static class ERCrossGameCharacterPortService
                     { CompressionType = DCX.Type.None });
                 }
 
-                // Read skeleton name first so animation bindings can populate m_originalSkeletonName cleanly
-                var skelEntry = srcAniBnd.Files.FirstOrDefault(f => IsSkeletonHkxEntry(f));
-                if (skelEntry != null && request.UpgradeHavokSkeletonAndAnims)
-                {
-                    try
-                    {
-                        var skelRaw = DCX.Is(skelEntry.Bytes.ToArray()) ? DCX.Decompress(skelEntry.Bytes.ToArray()).ToArray() : skelEntry.Bytes.ToArray();
-                        var srcProfile = request.SourceGame == ERPortSourceGame.DS3 ? HavokProfile.DS3 : HavokProfile.NR;
-                        var skelDoc = HavokFile.Read(skelRaw, srcProfile, aniCompendium);
-                        var detectedName = ExtractSkeletonName(skelDoc.Root);
-                        if (!string.IsNullOrWhiteSpace(detectedName))
-                            targetBehaviorSkeletonName = detectedName;
-                    }
-                    catch
-                    {
-                        // Keep default "Master"
-                    }
-                }
+                if (!hasErCompendium)
+                    result.Notes.Add("No usable ER animation compendium found. Included inline HKX type tables.");
+                if (sourceAniFiles.Count(IsSkeletonHkxEntry) != 1)
+                    throw new InvalidDataException($"Expected exactly one skeleton.hkx across {srcChr} animation binders. Check the base character archive.");
 
                 string hkxFolder = hasErCompendium ? "hkx_compendium" : "hkx";
-                int nextTaeId = 3000000;
+                var hkxAnimIds = new HashSet<int>();
+                var attacks = new HashSet<(int Animation, int Clip)>();
+                int taeCount = sourceAniFiles.Count(f => f.Name.EndsWith(".tae", StringComparison.OrdinalIgnoreCase));
+                if (!request.RemapTae && taeCount > 0)
+                    result.Warnings.Add($"Skipped {taeCount} source TAE files because remapping is disabled.");
+                if (request.RemapTae && taeCount == 0)
+                    result.Warnings.Add("No TAE files found. No animation events or attack references were imported.");
                 var usedAniLeaves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool hasIdle000000 = false;
                 byte[] idle20Bytes = null;
                 byte[] firstAnimBytes = null;
 
-                foreach (var f in srcAniBnd.Files)
+                // Resolve the rig before any clip, regardless of source binder order.
+                foreach (var f in sourceAniFiles.OrderByDescending(IsSkeletonHkxEntry))
                 {
-                    if (f.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase))
+                    token.ThrowIfCancellationRequested();
+                    if (f.ID == 7000000 || f.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    if (f.Name.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase) && request.UpgradeHavokSkeletonAndAnims)
+                    if (f.Name.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase))
                     {
                         try
                         {
                             bool isSkeleton = IsSkeletonHkxEntry(f);
+                            var raw = f.Bytes.ToArray();
+                            if (DCX.Is(raw)) raw = DCX.Decompress(raw).ToArray();
+                            sourceCompendia.TryGetValue(HavokFile.Sniff(raw).CompendiumRef, out var aniCompendium);
                             var upgradedAnim = TryUpgradeHavokAnimationToEr2018(
-                                f.Bytes.ToArray(),
+                                raw,
                                 request.SourceGame,
                                 aniCompendium,
                                 erCompendium,
-                                targetBehaviorSkeletonName,
-                                overrideSkeletonName: dstChr);
+                                overrideSkeletonName: dstChr,
+                                targetSkeleton: targetSkeleton,
+                                reportLoss: message => result.Warnings.Add($"{Path.GetFileName(f.Name)}: {message}"));
                             if (upgradedAnim == null)
                             {
+                                if (isSkeleton)
+                                    throw new InvalidDataException("Expected a skeleton in an hkaAnimationContainer.");
                                 result.Warnings.Add($"Skipped non-animation HKX '{Path.GetFileName(f.Name.Replace('\\', '/'))}' in anibnd.");
                                 continue;
                             }
 
+                            var output = HavokFile.Read(upgradedAnim, HavokProfile.ER, erCompendium);
                             if (isSkeleton)
                             {
+                                var skeletons = output.ObjectsOf<Havok.hk2018.hkaSkeleton>().ToList();
+                                if (skeletons.Count != 1 || skeletons[0].m_name != dstChr)
+                                    throw new InvalidDataException($"Expected one ER skeleton named '{dstChr}'.");
+                                targetSkeleton = skeletons[0];
                                 result.UpgradedSkeletonFiles++;
                                 upgradedSkeletonBytes = upgradedAnim;
                             }
                             else
                             {
+                                var bindings = output.ObjectsOf<Havok.hk2018.hkaAnimationBinding>().ToList();
+                                if (bindings.Count == 0 || bindings.Any(b => b.m_animation == null || b.m_originalSkeletonName != dstChr))
+                                    throw new InvalidDataException($"Expected a bound clip for '{dstChr}'. Check the animation entry and skeleton.");
                                 result.UpgradedAnimationFiles++;
                             }
 
-                            int outId = isSkeleton ? 1000000 : f.ID;
+                            int outId = 1_000_000;
                             if (!isSkeleton)
                             {
+                                // AnimationPackage only indexes ER clips at >= 1e9 and resolves IDs modulo 1e9.
+                                if (f.ID < 0)
+                                    throw new InvalidDataException("Missing animation ID. Supply an indexed animation binder.");
+                                int relativeAnimId = f.ID % 1_000_000_000;
+                                outId = 1_000_000_000 + relativeAnimId;
+                                if (!hkxAnimIds.Add(relativeAnimId))
+                                    throw new InvalidDataException($"Duplicate ER animation ID {outId}. Check the source animation binders for conflicting clips.");
                                 if (outId == 1000000000)
                                     hasIdle000000 = true;
                                 else if (outId == 1000000020)
                                     idle20Bytes = upgradedAnim;
-
-                                int relativeAnimId = outId >= 1000000000 ? outId - 1000000000 : outId;
-                                if (relativeAnimId >= 3000 && relativeAnimId <= 3030)
-                                    availableAttackAnimIds.Add(relativeAnimId);
 
                                 firstAnimBytes ??= upgradedAnim;
                             }
@@ -1356,52 +1209,26 @@ public static class ERCrossGameCharacterPortService
                         }
                         catch (Exception ex)
                         {
-                            result.Warnings.Add($"Skipped HKX '{Path.GetFileName(f.Name)}': {ex.Message}");
+                            throw new InvalidDataException($"Failed to convert '{Path.GetFileName(f.Name)}'. {ex.Message}", ex);
                         }
                     }
-                    else if (f.Name.EndsWith(".tae", StringComparison.OrdinalIgnoreCase) && request.RemapTae)
+                    else if (request.RemapTae && f.Name.EndsWith(".tae", StringComparison.OrdinalIgnoreCase))
                     {
-                        try
-                        {
-                            var srcTae = TAE.Read(f.Bytes.ToArray());
-                            var erTae = RemapTaeToEldenRing(srcTae, dstChr, request.TaeOptions, out var taeStats, request.SourceGame);
-                            AccumulateTaeStats(result.TaeStats, taeStats);
-                            foreach (var anim in erTae.Animations)
-                            {
-                                if (anim.ID >= 3000 && anim.ID <= 3030)
-                                    availableAttackAnimIds.Add((int)anim.ID);
-                                if (anim.Events == null)
-                                    continue;
-                                foreach (var ev in anim.Events)
-                                {
-                                    if (ev.Type == 1)
-                                    {
-                                        var evBytes = ev.GetParameterBytes(false);
-                                        if (evBytes != null && evBytes.Length >= 12)
-                                        {
-                                            int judgeId = BitConverter.ToInt32(evBytes, 8);
-                                            if (judgeId >= 0 && judgeId < 1000)
-                                                taeAttackJudgeIds.Add(judgeId);
-                                        }
-                                    }
-                                }
-                            }
-                            int outTaeId = (f.ID is 3000000 or 5000000 or 5000001) ? nextTaeId++ : f.ID;
-                            var taeLeaf = MapLeafNameForTarget(f.Name, srcChr, dstChr, $"{dstChr}_{outTaeId}.tae", usedAniLeaves);
-                            erAniBnd.Files.Add(new BinderFile(
-                                Binder.FileFlags.Flag1,
-                                outTaeId,
-                                $@"N:\GR\data\INTERROOT_win64\chr\{dstChr}\tae\{taeLeaf}",
-                                erTae.Write(DCX.Type.None))
-                            { CompressionType = DCX.Type.None });
-                        }
-                        catch (Exception ex)
-                        {
-                            result.Warnings.Add($"TAE remap warning for '{Path.GetFileName(f.Name)}': {ex.Message}");
-                        }
+                        erAniBnd.Files.Add(PortTaeEntry(f, srcChr, dstChr, taeCount > 1, request, result,
+                            usedAniLeaves, attacks, taeAttackJudgeIds));
                     }
                 }
 
+                foreach (var (animation, clip) in attacks)
+                {
+                    if (hkxAnimIds.Contains(clip))
+                        availableAttackAnimIds.Add(animation);
+                    else
+                        result.Warnings.Add($"Excluded TAE attack {animation} from AI because HKX clip {clip} is missing.");
+                }
+
+                if (firstAnimBytes == null)
+                    throw new InvalidDataException($"No usable animation clips in {srcChr}.anibnd.dcx. Include a bound skeleton and animations, or disable animation upgrade for a model-only import.");
                 var fallbackIdle = idle20Bytes ?? firstAnimBytes;
                 if (!hasIdle000000 && fallbackIdle != null)
                 {
@@ -1415,14 +1242,17 @@ public static class ERCrossGameCharacterPortService
                     result.Notes.Add($"Synthesized default ER idle clip a000_000000.hkx (ID 1000000000) from idle fallback.");
                 }
 
+                var duplicate = erAniBnd.Files.GroupBy(f => f.ID).FirstOrDefault(g => g.Count() > 1);
+                if (duplicate != null)
+                    throw new InvalidDataException($"Duplicate anibnd ID {duplicate.Key}. Check source animation and TAE entries.");
                 erAniBnd.Files.Sort((a, b) => a.ID.CompareTo(b.ID));
                 var aniVfs = $"/chr/{dstChr}.anibnd.dcx";
-                erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(aniVfs), erAniBnd.Write());
+                batch.Add(aniVfs, erAniBnd.Write());
                 result.AniBndVfsPath = aniVfs;
             }
             else
             {
-                result.Warnings.Add($"No /chr/{srcChr}.anibnd.dcx found; exported static model only.");
+                result.Warnings.Add("Animation upgrade disabled. No animation or TAE binder generated. Physics uses FLVER nodes.");
             }
 
             // Synthesize standalone ER Havok 2018 physics/ragdoll HKX (id=300 {dstChr}.hkx) for hit detection & character collision
@@ -1440,12 +1270,11 @@ public static class ERCrossGameCharacterPortService
 
             erChrBnd.Files.Sort((a, b) => a.ID.CompareTo(b.ID));
             var chrVfs = $"/chr/{dstChr}.chrbnd.dcx";
-            erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(chrVfs), erChrBnd.Write());
-            ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.ChrFiles, chrVfs, dstChr, "chrbnd");
+            batch.Add(chrVfs, erChrBnd.Write());
             result.ChrBndVfsPath = chrVfs;
 
             // 3b. Port / generate clean retargeted ER .behbnd.dcx + dedicated /action/script/{dstChr}.hks matching dstChr
-            if (TryLoadVanillaErBehBnd(erProject, request.ParamTemplate, out var tmplBehChr, out var tmplBehBytes))
+            if (request.UpgradeHavokSkeletonAndAnims && TryLoadVanillaErBehBnd(erProject, request.ParamTemplate, out var tmplBehChr, out var tmplBehBytes))
             {
                 try
                 {
@@ -1458,7 +1287,7 @@ public static class ERCrossGameCharacterPortService
                         if (hksData != null && hksData.Value.Length > 0)
                         {
                             var dstHksVfs = $"/action/script/{dstChr}.hks";
-                            erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(dstHksVfs), hksData.Value.ToArray());
+                            batch.Add(dstHksVfs, hksData.Value.ToArray());
                             result.HksVfsPath = dstHksVfs;
                             wroteDedicatedHks = true;
                             result.Notes.Add($"Created dedicated action script {dstHksVfs} from {tmplBehChr}.hks.");
@@ -1467,44 +1296,33 @@ public static class ERCrossGameCharacterPortService
 
                     var retargetedBeh = BuildRetargetedErBehBnd(tmplBehBytes, tmplBehChr, dstChr, wroteDedicatedHks);
                     var behVfs = $"/chr/{dstChr}.behbnd.dcx";
-                    erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(behVfs), retargetedBeh);
+                    batch.Add(behVfs, retargetedBeh);
                     result.BehBndVfsPath = behVfs;
                     result.Notes.Add($"Generated sanitized ER behavior graph ({tmplBehChr} -> {dstChr}) -> {behVfs}.");
                 }
                 catch (Exception ex)
                 {
-                    result.Warnings.Add($"Failed to generate {dstChr}.behbnd.dcx from {tmplBehChr}: {ex.Message}");
+                    throw new InvalidDataException($"Failed to generate {dstChr}.behbnd.dcx from {tmplBehChr}: {ex.Message}", ex);
                 }
             }
             else
             {
+                if (request.ScaffoldParams)
+                    throw new InvalidDataException("Missing vanilla ER behavior template (.behbnd.dcx). Check the mounted game folder.");
                 result.Warnings.Add($"No vanilla ER .behbnd.dcx available in project VFS; /chr/{dstChr}.behbnd.dcx was not generated.");
             }
 
-            // 4. Scaffold / sanitize NpcParam, NpcThinkParam, BehaviorParam, AtkParam_Npc
-            if (request.ScaffoldParams)
-            {
-                var paramBank = erProject.Handler?.ParamData?.PrimaryBank;
-                if (paramBank?.Params != null && paramBank.Params.Count > 0)
-                {
-                    var updated = ScaffoldEnemyParams(
-                        paramBank.Params,
-                        dstChr,
-                        request.TargetNpcParamId,
-                        request.TargetThinkParamId,
-                        request.ParamTemplate,
-                        ParamDirtyTracker.MarkDirty,
-                        flverMaterialMasks,
-                        bodyMetrics,
-                        taeAttackJudgeIds,
-                        battleGoalId);
-                    result.UpdatedParams.AddRange(updated);
-                }
-                else
-                {
-                    result.Warnings.Add("ParamBank not loaded yet; open Param Editor to scaffold NpcParam/NpcThinkParam/AtkParam_Npc rows.");
-                }
-            }
+            token.ThrowIfCancellationRequested();
+            if (request.ScaffoldParams && availableAttackAnimIds.Count == 0)
+                throw new InvalidDataException("No usable melee attack. Supply an animation binder with a matching 3000–3030 HKX clip and TAE type 1 event, or disable gameplay export.");
+            var outputs = new[] { chrVfs, result.AniBndVfsPath, result.BehBndVfsPath, result.HksVfsPath,
+                result.TexBndVfsPath, string.IsNullOrEmpty(result.TexBndVfsPath) ? "" : $"/chr/{dstChr}_l.texbnd.dcx",
+                request.AttachAiScript ? $"/script/{battleGoalId:D6}_battle.luabnd.dcx" : "" };
+            var entry = new ERPortedEnemy(dstChr, request.TargetNpcParamId, request.TargetThinkParamId,
+                battleGoalId, taeAttackJudgeIds.Order().ToArray(), request.ScaffoldParams,
+                outputs.Where(p => !string.IsNullOrEmpty(p)).ToArray());
+            var commit = entry.StageParams(erProject, batch, request, result, bodyMetrics, flverMaterialMasks,
+                primaryConvertedFlver.Dummies.Select(d => d.ReferenceID).Where(id => id >= 0).Distinct().Order().ToArray(), prior);
 
             // 5. Attach ER Lua 5.0 AI battle goal binder (/script/{battleGoalId:D6}_battle.luabnd.dcx)
             if (request.AttachAiScript)
@@ -1515,46 +1333,71 @@ public static class ERCrossGameCharacterPortService
                     $"{dstChr}_Battle",
                     availableAttackAnimIds,
                     bodyMetrics.MeleeAttackRange);
+                if (availableAttackAnimIds.Count == 0)
+                    result.Warnings.Add("No matching melee TAE and HKX. Exported a movement-only goal.");
+                if (request.PortSourceLuaIfPresent && mount.FileExists($"/script/{srcChr}.luabnd.dcx"))
+                    result.Warnings.Add("Source Lua cannot be registered unchanged. Generated the ER Lua 5.0 goal instead.");
                 var packed = ERLuaScriptService.BuildErBattleLuaBnd(battleGoalId, goalSource);
-                erProject.VFS.ProjectFS.WriteFile(ERWorldCreatorConstants.ToProjectRelativePath(luaVfs), packed);
+                using var lua = BND4.Read(packed);
+                var reopenedScript = System.Text.Encoding.UTF8.GetString(lua.Files.Single(f => f.ID == 1000).Bytes.Span);
+                if (reopenedScript != goalSource || ERLuaScriptService.ValidateLuaSyntax(reopenedScript).Any(d => d.Severity == "Error")
+                    || !LUAGNL.Read(lua.Files.Single(f => f.ID == 1000000).Bytes.ToArray()).LongFormat)
+                    throw new InvalidDataException($"Generated goal {battleGoalId} failed ER Lua validation.");
+                batch.Add(luaVfs, packed);
                 result.LuaBndVfsPath = luaVfs;
                 result.Notes.Add($"Generated ER Lua 5.0 AI battle goal -> {luaVfs} (goalId={battleGoalId}, logicId=10000).");
             }
 
-            // 6. Refresh Smithbox resource cache and any loaded map entities using dstChr
-            InvalidateAndRefreshCharacterVisuals(erProject, dstChr, activeMapView, activeMap);
-
-            // 7. Optional immediate spawn in active ER map
-            if (request.SpawnInActiveMap && activeMapView != null && activeMap != null)
+            void Finish()
             {
-                var spawnRes = EREnemyImporterService.PlaceEnemyInMap(activeMapView, activeMap, new EREnemyPlacementRequest
+                token.ThrowIfCancellationRequested();
+                if (request.SpawnInActiveMap && activeMapView.Selection.SelectedMapContainer != activeMap)
+                    throw new InvalidOperationException("The selected map changed during conversion. Select the intended map and retry.");
+                bool repair = request.SpawnInActiveMap && prior != null &&
+                    ERPortPlacement.Existing(activeMap, dstChr).Count != 0;
+                var ground = request.SpawnInActiveMap && !repair
+                    ? EREnemyGround.Find(activeMapView, activeMap, request.SpawnPosition, worldSpace: true) : null;
+                commit();
+                result.TargetChrId = dstChr;
+                result.TargetNpcParamId = request.TargetNpcParamId;
+                result.TargetThinkParamId = request.TargetThinkParamId;
+                result.TargetBattleGoalId = battleGoalId;
+                result.TargetBehaviorVariationId = chrNum * 10;
+                result.Success = true;
+                result.Summary = $"Saved {srcChr} -> {dstChr} | Skeletons={result.UpgradedSkeletonFiles} | Animations={result.UpgradedAnimationFiles} | Params={result.UpdatedParams.Count}";
+                try
                 {
-                    ChrId = dstChr,
-                    NpcParamId = request.TargetNpcParamId,
-                    ThinkParamId = request.TargetThinkParamId,
-                    TalkId = -1,
-                    Position = request.SpawnPosition,
-                    PullDependencies = false
-                });
-                if (spawnRes.Success)
-                    result.Notes.Add($"Spawned in active map: {spawnRes.PartName} (EntityID={spawnRes.EntityId}).");
-                else
-                    result.Warnings.Add($"Port succeeded, but map spawn failed: {spawnRes.Error}");
+                    ERCustomShapeBuilder.RegisterAssetLocatorEntry(erProject.Locator.ChrFiles, chrVfs, dstChr, "chrbnd");
+                    InvalidateAndRefreshCharacterVisuals(erProject, dstChr, activeMapView, activeMap);
+                    if (repair)
+                        result.Summary += " | " + ERPortPlacement.Repair(activeMapView, activeMap, dstChr);
+                    else if (request.SpawnInActiveMap)
+                    {
+                        var spawn = EREnemyImporterService.PlaceEnemyInMap(activeMapView, activeMap, new EREnemyPlacementRequest
+                        {
+                            ChrId = dstChr, NpcParamId = entry.NpcId, ThinkParamId = entry.ThinkId,
+                            TalkId = -1, Position = request.SpawnPosition, Ground = ground, PullDependencies = false
+                        });
+                        if (!spawn.Success)
+                            throw new InvalidOperationException(spawn.Error);
+                        result.Summary += " | " + spawn.Summary;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    result.Success = false;
+                    result.Error = $"Saved {dstChr} files, but editor refresh or placement failed. {ex.Message}";
+                }
             }
-
-            result.TargetChrId = dstChr;
-            result.TargetNpcParamId = request.TargetNpcParamId;
-            result.TargetThinkParamId = request.TargetThinkParamId;
-            result.TargetBattleGoalId = battleGoalId;
-            result.TargetBehaviorVariationId = chrNum * 10;
-            result.Success = true;
-            result.Summary = $"Ported {request.SourceGame} {srcChr} -> {dstChr} (Goal {battleGoalId}, BehVar {chrNum * 10}) | Skel={result.UpgradedSkeletonFiles} | Anims={result.UpgradedAnimationFiles} | Params={result.UpdatedParams.Count}";
+            if (publish == null) Finish();
+            else publish(Finish);
             return result;
         }
         catch (Exception ex)
         {
             result.Error = $"Character port failed: {ex.Message}";
-            Smithbox.LogError(typeof(ERCrossGameCharacterPortService), result.Error, ex);
+            if (Smithbox.Instance != null)
+                Smithbox.LogError(typeof(ERCrossGameCharacterPortService), result.Error, ex);
             return result;
         }
     }
@@ -1738,56 +1581,6 @@ public static class ERCrossGameCharacterPortService
         }
     }
 
-    private static Func<string, MATBIN> CreateLazyMatbinLookup(ERCrossGameSourceMount mount)
-    {
-        var entriesByStem = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (var candidate in new[] { "/material/allmaterial.matbinbnd.dcx", "/material/allmaterial_dlc02.matbinbnd.dcx" })
-        {
-            var bndBytes = mount.ReadFileBytes(candidate);
-            if (bndBytes == null || bndBytes.Length == 0)
-                continue;
-
-            try
-            {
-                using var bnd = BND4.Read(bndBytes);
-                foreach (var f in bnd.Files)
-                {
-                    var stem = Path.GetFileNameWithoutExtension((f.Name ?? "").Replace('\\', '/'));
-                    if (!string.IsNullOrWhiteSpace(stem) && !entriesByStem.ContainsKey(stem))
-                        entriesByStem[stem] = f.Bytes.ToArray();
-                }
-            }
-            catch
-            {
-                // Ignore optional source matbinbnd failures
-            }
-        }
-
-        if (entriesByStem.Count == 0)
-            return null;
-
-        var parsedCache = new Dictionary<string, MATBIN>(StringComparer.OrdinalIgnoreCase);
-        return stem =>
-        {
-            if (string.IsNullOrWhiteSpace(stem))
-                return null;
-            if (parsedCache.TryGetValue(stem, out var cached))
-                return cached;
-            if (!entriesByStem.TryGetValue(stem, out var raw))
-                return null;
-            try
-            {
-                var mb = MATBIN.Read(raw);
-                parsedCache[stem] = mb;
-                return mb;
-            }
-            catch
-            {
-                return null;
-            }
-        };
-    }
-
     private static bool TryLoadVanillaErAnimCompendium(ProjectEntry erProject, out byte[] rawCompendiumBytes, out HavokCompendium compendium)
     {
         rawCompendiumBytes = null;
@@ -1880,29 +1673,6 @@ public static class ERCrossGameCharacterPortService
         return leaf.Equals("skeleton.hkx", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string ExtractSkeletonName(IHavokObject rootObj)
-    {
-        if (rootObj is Havok.hk2014.hkRootLevelContainer r14)
-        {
-            return r14.m_namedVariants
-                .Select(v => v.m_variant)
-                .OfType<Havok.hk2014.hkaAnimationContainer>()
-                .SelectMany(c => c.m_skeletons)
-                .Select(s => s?.m_name)
-                .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
-        }
-        if (rootObj is Havok.hk2018.hkRootLevelContainer r18)
-        {
-            return r18.m_namedVariants
-                .Select(v => v.m_variant)
-                .OfType<Havok.hk2018.hkaAnimationContainer>()
-                .SelectMany(c => c.m_skeletons)
-                .Select(s => s?.m_name)
-                .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
-        }
-        return null;
-    }
-
     private static void AccumulateTaeStats(ERTaeRemapStats total, ERTaeRemapStats add)
     {
         if (total == null || add == null)
@@ -1912,6 +1682,7 @@ public static class ERCrossGameCharacterPortService
         total.StrippedEventCount += add.StrippedEventCount;
         total.RemappedSoundCount += add.RemappedSoundCount;
         total.RemappedVfxCount += add.RemappedVfxCount;
+        total.Warnings.UnionWith(add.Warnings);
         foreach (var t in add.StrippedEventTypes)
             total.StrippedEventTypes.Add(t);
     }
@@ -2004,7 +1775,8 @@ public static class ERCrossGameCharacterPortService
         var trimmed = (chrId ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(trimmed))
             return "";
-        return trimmed.StartsWith('c') ? trimmed : $"c{trimmed}";
+        var digits = trimmed.StartsWith('c') ? trimmed[1..] : trimmed;
+        return digits.Length == 4 && digits != "0000" && digits.All(char.IsAsciiDigit) ? "c" + digits : "";
     }
 
     internal static Param.Row GetOrCreateClonedRow(Param param, int rowId, string name, int templateId)

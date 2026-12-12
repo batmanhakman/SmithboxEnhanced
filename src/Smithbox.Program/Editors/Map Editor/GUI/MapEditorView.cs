@@ -557,6 +557,7 @@ public class MapEditorView : IEditorView
     /// </summary>
     public void Dispose()
     {
+        ERWorldCreatorTool?.CancelPendingPort();
         ViewportSelection.ClearSelection();
         ViewportActionManager.Clear();
 

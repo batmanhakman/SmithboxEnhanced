@@ -92,6 +92,8 @@ public sealed class ERAssetCatalog
 
     private volatile IReadOnlyList<ERAssetCatalogEntry> _entries = Array.Empty<ERAssetCatalogEntry>();
     private volatile bool _isIndexing;
+    private readonly object _indexLock = new();
+    private Action _pendingIndex;
     private readonly HashSet<string> _favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ERAssetPrefab> _prefabs = new();
 
@@ -114,20 +116,20 @@ public sealed class ERAssetCatalog
     public int TreeAndFoliageCount { get; private set; }
     public int CuratedHighlightCount { get; private set; }
 
-    public void StartBackgroundIndex(ProjectEntry project)
+    public void StartBackgroundIndex(ProjectEntry project, bool refreshPending = false)
     {
-        if (project == null || _isIndexing)
+        if (project == null || (_isIndexing && !refreshPending))
             return;
 
-        _isIndexing = true;
+        // Capture locator collections on the UI thread. A completed import can arrive mid-scan.
         var assetEntries = project.Locator.AssetFiles.Entries.ToList();
         var havokAssetEntries = project.Locator.HavokAssetFiles.Entries.ToList();
         var mapPieceEntries = project.Locator.MapPieceFiles.Entries.ToList();
         var chrEntries = project.Locator.ChrFiles.Entries.ToList();
-        var aliases = project.Handler.ProjectData?.Aliases;
+        var aliases = project.Handler?.ProjectData?.Aliases;
         var projectDir = project.Descriptor?.ProjectPath;
 
-        Task.Run(() =>
+        void Index()
         {
             try
             {
@@ -139,9 +141,31 @@ public sealed class ERAssetCatalog
             {
                 Smithbox.LogError(typeof(ERAssetCatalog), $"Failed to index ER Asset Catalog: {ex.Message}", ex);
             }
-            finally
+        }
+
+        lock (_indexLock)
+        {
+            if (_isIndexing)
             {
-                _isIndexing = false;
+                if (refreshPending)
+                    _pendingIndex = Index;
+                return;
+            }
+            _isIndexing = true;
+        }
+
+        Task.Run(() =>
+        {
+            Action next = Index;
+            while (next != null)
+            {
+                next();
+                lock (_indexLock)
+                {
+                    next = _pendingIndex;
+                    _pendingIndex = null;
+                    _isIndexing = next != null;
+                }
             }
         });
     }

@@ -5,6 +5,7 @@ using Havok.hk2018;
 using SoulsFormats;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 
@@ -40,6 +41,37 @@ public static class ERCharacterPhysicsBuilder
         "thigh", "calf", "shin", "foot", "clavicle", "upperarm", "shoulder", "forearm", "elbow", "hand", "tail"
     ];
 
+    // M5's converted skinned vertices are in model space. Rigid vertices still use their node's frame.
+    private static IEnumerable<(int Node, Vector3 Position)> ModelSpaceVertices(FLVER2 flver)
+    {
+        Matrix4x4[] worlds = null;
+        foreach (var mesh in flver.Meshes)
+        {
+            if (mesh?.Vertices == null)
+                continue;
+            if (mesh.UseBoneWeights)
+            {
+                foreach (var v in mesh.Vertices)
+                {
+                    int strongest = 0;
+                    for (int i = 1; i < 4; i++)
+                        if (v.BoneWeights[i] > v.BoneWeights[strongest])
+                            strongest = i;
+                    yield return (v.BoneIndices[strongest], v.Position);
+                }
+                continue;
+            }
+
+            worlds ??= ERCrossGameFlverMaterialConverter.GetNodeWorldTransforms(flver);
+            bool usesNormalW = ERCrossGameFlverMaterialConverter.UsesNormalW(flver, mesh);
+            foreach (var v in mesh.Vertices)
+            {
+                int node = usesNormalW ? v.NormalW : mesh.NodeIndex;
+                yield return (node, (uint)node < (uint)worlds.Length ? Vector3.Transform(v.Position, worlds[node]) : v.Position);
+            }
+        }
+    }
+
     public static ERCharacterBodyMetrics ComputeCharacterBodyMetrics(FLVER2 flver)
     {
         if (flver == null)
@@ -55,20 +87,12 @@ public static class ERCharacterPhysicsBuilder
         var sumPos = Vector3.Zero;
         int vertCount = 0;
 
-        if (flver.Meshes != null)
+        foreach (var (_, position) in ModelSpaceVertices(flver))
         {
-            foreach (var mesh in flver.Meshes)
-            {
-                if (mesh?.Vertices == null)
-                    continue;
-                foreach (var v in mesh.Vertices)
-                {
-                    bMin = Vector3.Min(bMin, v.Position);
-                    bMax = Vector3.Max(bMax, v.Position);
-                    sumPos += v.Position;
-                    vertCount++;
-                }
-            }
+            bMin = Vector3.Min(bMin, position);
+            bMax = Vector3.Max(bMax, position);
+            sumPos += position;
+            vertCount++;
         }
 
         if (vertCount == 0)
@@ -91,16 +115,11 @@ public static class ERCharacterPhysicsBuilder
             float cx = sumPos.X / vertCount;
             float cz = sumPos.Z / vertCount;
             var radii = new List<float>(vertCount);
-            foreach (var mesh in flver.Meshes)
+            foreach (var (_, position) in ModelSpaceVertices(flver))
             {
-                if (mesh?.Vertices == null)
-                    continue;
-                foreach (var v in mesh.Vertices)
-                {
-                    float dx = v.Position.X - cx;
-                    float dz = v.Position.Z - cz;
-                    radii.Add(MathF.Sqrt(dx * dx + dz * dz));
-                }
+                float dx = position.X - cx;
+                float dz = position.Z - cz;
+                radii.Add(MathF.Sqrt(dx * dx + dz * dz));
             }
             radii.Sort();
             int idx = Math.Clamp((int)(radii.Count * 0.75f), 0, radii.Count - 1);
@@ -145,17 +164,19 @@ public static class ERCharacterPhysicsBuilder
         FLVER2 flver)
     {
         hkaSkeleton skel = null;
-        if (erSkeletonHkxBytes != null && erSkeletonHkxBytes.Length > 0)
+        if (erSkeletonHkxBytes != null)
         {
             try
             {
                 var raw = DCX.Is(erSkeletonHkxBytes) ? DCX.Decompress(erSkeletonHkxBytes).ToArray() : erSkeletonHkxBytes;
                 var doc = HavokFile.Read(raw, HavokProfile.ER, erCompendium);
-                skel = doc.ObjectsOf<hkaSkeleton>().FirstOrDefault();
+                if (doc.Sdk != HavokSdk.Hk2018 || doc.Container != HavokContainer.Tagfile)
+                    throw new InvalidDataException("Expected an ER Havok 2018 tagfile.");
+                skel = doc.ObjectsOf<hkaSkeleton>().Single();
             }
-            catch
+            catch (Exception ex)
             {
-                skel = null;
+                throw new InvalidDataException($"Cannot build ragdoll from skeleton.hkx. Check the ER skeleton and compendium. {ex.Message}", ex);
             }
         }
 
@@ -165,9 +186,9 @@ public static class ERCharacterPhysicsBuilder
     public static byte[] BuildErCharacterPhysicsHkx(hkaSkeleton animSkeleton, FLVER2 flver)
     {
         var metrics = ComputeCharacterBodyMetrics(flver);
-        var sourceSkel = animSkeleton != null && animSkeleton.m_bones.Count > 0
+        var sourceSkel = animSkeleton != null
             ? CloneSkeletonAsMaster(animSkeleton)
-            : BuildSkeletonFromFlverNodes(flver, metrics);
+            : BuildSkeletonFromFlverNodes(flver);
 
         int boneCount = sourceSkel.m_bones.Count;
         var modelPos = new Vector3[boneCount];
@@ -782,7 +803,7 @@ public static class ERCharacterPhysicsBuilder
         return dst;
     }
 
-    private static hkaSkeleton BuildSkeletonFromFlverNodes(FLVER2 flver, ERCharacterBodyMetrics metrics)
+    private static hkaSkeleton BuildSkeletonFromFlverNodes(FLVER2 flver)
     {
         var skel = new hkaSkeleton { m_name = "Master" };
         if (flver?.Nodes != null && flver.Nodes.Count > 0)
@@ -803,52 +824,32 @@ public static class ERCharacterPhysicsBuilder
             return skel;
         }
 
-        var midY = (metrics.BoundsMin.Y + metrics.BoundsMax.Y) * 0.5f;
-        skel.m_bones.Add(new hkaBone { m_name = "Pelvis" });
-        skel.m_parentIndices.Add(-1);
-        skel.m_referencePose.Add(new hkQsTransform
-        {
-            m_translation = new Vector4(0f, midY, 0f, 0f),
-            m_rotation = Quaternion.Identity,
-            m_scale = Vector4.One
-        });
-        return skel;
+        throw new InvalidDataException("Ragdoll generation requires a skeleton.hkx or a FLVER with a node hierarchy.");
     }
 
     private static void ComputeModelSpaceBoneTransforms(hkaSkeleton skel, Vector3[] modelPos, Quaternion[] modelRot)
     {
-        int count = skel.m_bones.Count;
-        var computed = new bool[count];
-
-        void Compute(int idx)
+        var modelScale = new Vector3[skel.m_bones.Count];
+        foreach (int idx in ERCharacterHavokValidator.ParentFirstOrder(skel))
         {
-            if (computed[idx])
-                return;
-
-            var localPos = idx < skel.m_referencePose.Count
-                ? new Vector3(skel.m_referencePose[idx].m_translation.X, skel.m_referencePose[idx].m_translation.Y, skel.m_referencePose[idx].m_translation.Z)
-                : Vector3.Zero;
-            var localRot = idx < skel.m_referencePose.Count
-                ? NormalizeOrIdentity(skel.m_referencePose[idx].m_rotation)
-                : Quaternion.Identity;
-
-            int parent = idx < skel.m_parentIndices.Count ? skel.m_parentIndices[idx] : -1;
-            if (parent >= 0 && parent < count && parent != idx)
+            var pose = skel.m_referencePose[idx];
+            var localPos = new Vector3(pose.m_translation.X, pose.m_translation.Y, pose.m_translation.Z);
+            var localRot = NormalizeOrIdentity(pose.m_rotation);
+            var localScale = new Vector3(pose.m_scale.X, pose.m_scale.Y, pose.m_scale.Z);
+            int parent = skel.m_parentIndices[idx];
+            if (parent >= 0)
             {
-                Compute(parent);
-                modelPos[idx] = modelPos[parent] + Vector3.Transform(localPos, modelRot[parent]);
+                modelScale[idx] = modelScale[parent] * localScale;
+                modelPos[idx] = modelPos[parent] + Vector3.Transform(modelScale[parent] * localPos, modelRot[parent]);
                 modelRot[idx] = NormalizeOrIdentity(modelRot[parent] * localRot);
             }
             else
             {
+                modelScale[idx] = localScale;
                 modelPos[idx] = localPos;
                 modelRot[idx] = localRot;
             }
-            computed[idx] = true;
         }
-
-        for (int i = 0; i < count; i++)
-            Compute(i);
     }
 
     private static (float[] Radii, int[] VertCounts) EstimatePerBoneInfluence(
@@ -882,26 +883,16 @@ public static class ERCharacterPhysicsBuilder
         }
 
         var distSum = new float[boneCount];
-        foreach (var mesh in flver.Meshes)
+        foreach (var (nodeIdx, position) in ModelSpaceVertices(flver))
         {
-            if (mesh?.Vertices == null)
+            if (nodeIdx < 0 || nodeIdx >= nodeToSkelIdx.Length)
                 continue;
-            foreach (var v in mesh.Vertices)
-            {
-                int nodeIdx = mesh.UseBoneWeights
-                    ? v.BoneIndices[0]
-                    : (mesh.NodeIndex >= 0 ? mesh.NodeIndex : 0);
+            int bIdx = nodeToSkelIdx[nodeIdx];
+            if (bIdx < 0 || bIdx >= boneCount)
+                continue;
 
-                if (nodeIdx < 0 || nodeIdx >= nodeToSkelIdx.Length)
-                    continue;
-                int bIdx = nodeToSkelIdx[nodeIdx];
-                if (bIdx < 0 || bIdx >= boneCount)
-                    continue;
-
-                float d = Vector3.Distance(v.Position, boneModelPos[bIdx]);
-                distSum[bIdx] += d;
-                counts[bIdx]++;
-            }
+            distSum[bIdx] += Vector3.Distance(position, boneModelPos[bIdx]);
+            counts[bIdx]++;
         }
 
         float fallbackRadius = Math.Clamp(metrics.HitRadius * 0.45f, 0.15f, 0.75f);

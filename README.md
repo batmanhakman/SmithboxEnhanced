@@ -13,11 +13,13 @@
 
 | Field | Status |
 | :--- | :--- |
-| **Current Milestone** | Milestone 5 — Automatic Cross-Game Porting Pipeline (DS3 & Nightreign → Elden Ring) |
-| **Active Task** | `M5.1`–`M5.7` implemented + M4 Lua 5.0 decompiler, EMEVD ambush fix, and expanded M3 Enemy Importer |
-| **Last Verified Build** | `Smithbox.sln` Release (0 errors); `Smithbox.Tests.ERWorldCreator` (`ERMilestone1Tests`–`ERMilestone5Tests`: 35/35 passed); `Smithbox.Tests.DS3Creator` (13/13 passed) |
-| **Current Blockers** | `None` |
-| **Next Immediate Action** | Verify M4 Lua 5.0 decompiler, `m01_00_00_00` Crucible Knight ambush, expanded M3 Enemy Importer, and M5 DS3/Nightreign porting in-game; then start Milestone 6. |
+| **Current Milestone** | M5 — Cross-Game Porting into Elden Ring, awaiting review |
+| **Active Task** | [x] M5.1–M5.7 audit, enemy placement, shared textures and hit-point diagnostics. [ ] In-game verification. |
+| **Last Verified Build** | 2026-12-12 on `codex/m5-enemy-spawn`. Debug and Release solutions passed. See the M5 spawn checks below. |
+| **Current Blockers** | [!] Standalone legacy `Smithbox.Tests` targets .NET 9 and cannot reference the .NET 10 program. The ER suite builds separately. |
+| **Next Immediate Action** | Playtest `c8503` in `m18_00_00_00` using the steps below. Wait for explicit approval before M6. |
+
+Earlier runtime checks remain **Pending** for M1 custom maps and shapes, M2 asset placement, M3 navigation and the expanded enemy importer, M4 Lua 5.0 decompilation, the `m01_00_00_00` Crucible Knight ambush and other event presets.
 
 ### Progress Legend
 - `[ ]` Not started
@@ -142,7 +144,7 @@
 
 ---
 
-## Milestone 5 — Automatic Cross-Game Porting Pipeline (DS3 / Nightreign → Elden Ring)
+## Milestone 5 — Automatic Cross-Game Porting Pipeline (DS3 / Nightreign → Elden Ring, plus Sekiro browsing)
 
 **Objective:** Automate porting models, assets, and enemies from **Dark Souls 3**, **Elden Ring: Nightreign**, and other supported FromSoftware titles directly into Elden Ring inside Smithbox.
 
@@ -160,6 +162,8 @@
 - [x] `M5.7` **Param & AI Scaffolding:** Auto-generate starter `NpcParam`, `NpcThinkParam`, and `AtkParam_Npc` rows in `regulation.bin` and attach a working AI script (ported Lua or selectable ER AI template). (`ERCrossGameCharacterPortService.ScaffoldEnemyParams` & `PortEnemyToEldenRing` implemented & unit-tested)
 
 **Verification Gate:** User selects a DS3 architectural piece and a DS3/Nightreign enemy in the Porting panel; both convert automatically, appear in the custom Elden Ring world with intact textures, animations, hitboxes, and collision, and function in-game.
+
+**Playtest pending.** The checkboxes cover automated checks. See the [M5 audit and verification](#2026-12-11--m5-audit-and-verification) for the editor check, required source files and in-game steps.
 
 ---
 
@@ -320,8 +324,6 @@
   - Extend `ERMapMounter.dll` to dynamically register brand-new area IDs (`mAA` beyond vanilla `CS::WorldAreaInfo`) and extend `eldenring.exe`'s 372-row `m60` overworld event-flag tile table at runtime so players can create unlimited standalone worlds without overwriting or borrowing unused vanilla sub-blocks.
 
 
-## Decision & Blocker Log
-
 ## Architecture Audit Summary (To Be Filled in Milestone 0)
 
 - **Existing Reusable Components:**
@@ -359,3 +361,109 @@
 | 2026-12-03 | `M1` | In-game ER load test showed empty maps despite Smithbox displaying contents (`TileLoadConfig.MapID` big-endian `[aa,bb,cc,dd]`, `Model.Enemy("c0000")` shadowing `Model.Player`, `UnkC4=0`, lowercase `map:/mapstudio/`, missing `eventflagalloclist` & `f*` binder, unmounted custom map IDs). | Fixed all 4 MSBE/loadlist/eventflag bugs in C# (`ERMapScaffolder`, `ERCustomShapeBuilder`, `ERHavokCollisionBuilder`), and added patch-agnostic Win64 C++20 `ERMapMounter.dll` + `ERMapMounterDeployer` + `ERWorldCreatorTool` deploy UI. |
 | 2026-12-04 | `M1` / `M2` | Ramp/MapPiece loaded with textures on initial frame and then vanished when standing on collision. | Populated all six `DisplayDataStruct` group/mask arrays (`AltDisplayGroups`, `AltDisplayGroupsMask`, `AltDrawGroups`, `AltDrawGroupsMask`) via `ERWorldCreatorConstants.ApplyDisplayDataMasks` and set vanilla `DisplayGroupStruct` (`Condition = 1` on `Collision`, `-1` on `Asset`, zero `DispGroups`), `PartsDrawParamID`, `UnkE3C = -1`, and `Map_m10_00` `M[AMSN].spx` materials (`m10_00_067.matxml`). Started Milestone 2 (`ERAssetCatalog`, `ERAssetPlacementService`, **Asset Tab (M2)** UI). |
 | 2026-12-06 | `M3` / `M4` / `M5` | Lua AI scripts inside `.luabnd.dcx` are compiled 64-bit float Lua 5.0 bytecode (`\x1BLua\x50`) showing raw bytes; `InitializeEvent(0, id)` compiled to 8 bytes (ER requires >= 12 bytes) and ambush template waited on Condition Group `0` (`MAIN`) without disabling gravity/collision. | Implemented `ERLua50Decompiler` (`MAXSTACK = 250`, structured Lua + disassembly view) in `ERLuaScriptService`; fixed `EREmevdScriptCompiler` (`RepeatLastArg` 12-byte padding for `2000[00]`) and `EREventTemplateBuilder` (`AND_1` condition group, `SetCharacterGravity` + `ChangeCharacterCollisionState`, `SyncSpecsForMap`); expanded `EREnemyImporterService` to 95+ verified presets + full `Characters.json` catalog; implemented Milestone 5 DS3/Nightreign → ER porting (`ERCrossGameSourceIndexer`, `ERCrossGameFlverMaterialConverter`, `ERCrossGameCharacterPortService`). |
+| 2026-12-11 | `M5.1`–`M5.7` | Reopened the M5 audit on `main` at `6345161a2b`. Three tests silently omitted the ParamDef checks. Real conversion tests exposed partial writes, wrong source dispatch, invalid mesh and animation data, and broken enemy references. | See the M5 verification record below. Playtest pending. No work on M6. |
+| 2026-12-12 | M5 enemy placement | `c8503_0000` was saved against `h001000`. All 39 map collision origins coincided, so comparing origins could not identify the stairs. The import also omitted shared textures and repeated the same DummyPoly warning across attack rows. | Resolve the actual standing surface, validate saved placements, follow shared texture references and group warnings. In-game check pending. |
+
+### 2026-12-12 — M5 spawn checks
+
+| Verification | Debug | Release |
+| --- | --- | --- |
+| Solution, Program, Data, Vulkan, OpenGL, Developer and Updater | Passed | Passed |
+| Standalone Smithbox.Release with `"-p:SolutionDir=$($PWD.Path)/"` | Passed | Passed |
+| Smithbox.Tests.ERWorldCreator build and full suite | 131 passed, 0 skipped | 131 passed, 0 skipped |
+| Legacy Smithbox.Tests build, outside the solution | NU1201 | NU1201 |
+
+The legacy project has the same framework mismatch recorded on December 11. The native ERMapMounter and DS3 Creator projects were left alone. New regression coverage is in `ERMilestone5GroundTests.cs`, `ERMilestone5HitPointTests.cs` and `ERMilestone5SharedTextureTests.cs`.
+
+**What changed.** M5 defaults to **Spawn in active map** for enemy imports. The Asset Tab and enemy browser use the same placement logic for ported enemies. The editor checks the port files and IDs, finds walkable geometry under the cursor or placement orb, and uses the supporting asset's collision link on stairs and bridges. It rejects a drop over empty space. A clean map saves and reopens its MSB for verification. If the map or collision already has edits, use **Save Map** to include the placement.
+
+**Existing ports.** Repair keeps the original position and valid entity ID. Overwriting an existing port with spawning enabled repairs its placements in the selected map without adding a duplicate. Character imports now follow shared texture references such as `c5010` → `c5019` and write both texture detail levels. Repeated missing DummyPoly references produce one summary with row details in the notes.
+
+**Headless check on a separate copy of the reported map.** The stair `AEG024_110_1000` linked to `h001400`. Repair changed `h001000` to `h001400`, kept entity `18000203`, NPC and think rows `85030000`, and preserved all 45 enemies through save and reload. Undo and redo restored the expected links. Additional placements through the Asset Tab and enemy importer saved distinct IDs `18000204` and `18000205` on the stairs. With a prior unsaved edit the on-disk map stayed byte-for-byte unchanged.
+
+#### Test on a second Windows PC
+
+Use the .NET 10 SDK. From a new checkout directory run
+
+```powershell
+git clone --single-branch --branch codex/m5-enemy-spawn https://github.com/batmanhakman/SmithboxEnhanced.git
+Set-Location SmithboxEnhanced
+dotnet build Smithbox.sln -c Release
+.\Smithbox.Release\Output\Smithbox.Vulkan.exe
+```
+
+1. Bring a copy of the mod project, including `.smithbox/er_ports/c8503.json`. The branch contains editor source and tests. Load the project, open Param Editor and select `m18_00_00_00` in Map Editor.
+2. For the original import missing its texture binders, scan the source containing `c5010` and its shared `c5019` textures under **ER World Creator → Cross-Game Port (M5)**. Target `c8503`, choose **Derive IDs** for the original default IDs, and enable **Overwrite custom ID**, **Create enemy params** and **Spawn in active map**. Port once. This also repairs the existing placement.
+3. For a placement-only repair, use **5D. Ported Character Customizer → c8503 → Repair c8503 spawns** instead. This needs no source rescan and leaves the imported character files alone.
+4. Check for **Saved and verified** or follow the **Save Map** prompt. Reopen the map and confirm one `c8503_0000` at the original stair location with collision `h001400`. Launch the mod with its usual ModEngine configuration, check visibility, movement and attacks, then leave and return. This runtime check is pending.
+
+### 2026-12-11 — M5 audit and verification
+
+The M5 audit began at `6345161a2b`. The M5 tab, converters, ER physics generator, Lua goal template, enemy importer and ported-character customizer were already present. The fixes below are included with the spawn changes on `codex/m5-enemy-spawn`. ERMapMounter source, build system and installed DLLs were left untouched.
+
+#### Findings and regression evidence
+
+The editor files below are under `src/Smithbox.Program/Editors/Map Editor/Tools/ER World Creator/` except for `src/Smithbox.Program/Editors/Map Editor/GUI/MapEditorView.cs`. Test names refer to files under `src/Smithbox.Tests.ERWorldCreator/`.
+
+| Task | Reproduction and cause | Change and verification |
+| --- | --- | --- |
+| Test coverage | The original 62 passing tests hid two early returns and one conditional block tied to a developer's E drive. | `ERMilestone5Tests.cs` requires all five checked-in XMLs relative to the test output. Four named tests passed on C drive, including the missing-file diagnostic. The two-track fixture now has both track masks. The port fixture uses a real bound clip and mesh in place of a second copy of the skeleton and an empty model. |
+| M5.1 | The UI omitted Sekiro. Non-DS3 archives used Nightreign's game profile, an absent BDT could report an empty success, and compound mounts kept files locked. | `ERCrossGameSourceIndexer.cs`, `ERWorldCreatorTool.cs` and `MapEditorView.cs` select the correct dictionary without changing process working directory. Scanning and conversion run on workers. The editor cancels work, drops stale selections and applies completed results on its update thread. The default Tools dock clipped Sekiro and Auto Next Free ID. The controls now stack in narrow panels. A blank scan previously produced `Source directory not found: ''` below the fold. `EmptySource_AsksForTheRequiredFolder` failed before the fix and passed with instructions next to Scan Source Folder. `ERMilestone5SourceTests.cs` exercises loose overrides, duplicates, missing companions, cancellation, invalid profiles, and exclusive reopen after disposing BHD5/BDT fixtures for all three games. The packed tests use unencrypted synthetic archives. |
+| M5.2 | Rigid vertices with skinning streams were treated as skinned. Bone indices at 255/256 lost data or reached an unsupported layout. Collision-off export accepted a face index past the vertex array. | `ERCrossGameFlverMaterialConverter.cs` uses the mesh binding mode, maps local palettes once, resolves rigid NormalW and parent transforms, normalizes weights, uses UShort4 where needed and validates face indices. `ERMilestone5MeshTests.cs` checks the reopened FLVER2, hierarchy, bounds, invalid transforms and wide indices. Mesh bounds follow the existing ER custom shape convention. Runtime culling remains pending. |
+| M5.3–M5.4 | Missing external textures, wrong LOD priority, header-only DDS data and geometry published before collision could produce unusable assets. An index refresh could be lost during another scan. | The converter resolves MTD/MATBIN samplers, checks PC texture data, reads external BXF4 or AET packages, writes separate AET textures and validates both collision binders. `ERAssetCatalog.cs` queues a refresh. Mesh tests reopen high and low LOD textures, AEG geometry and both ER hknp shapes, index the asset, save and read MSBE placement, cancel, retry and reject conflicts, invalid IDs, bad pixels and degenerate collision. |
+| M5.5 | Missing bindings, mismatched tracks, bad parents, duplicate or low clip IDs and split animation archives could yield invisible or unusable clips. | `ERCrossGameCharacterPortService.cs`, `ERCharacterHavokValidator.cs` and `ERCharacterPhysicsBuilder.cs` validate HKX, track maps, sample counts and spline blocks, normalize IDs for the animation reader, combine sibling binders, check compendium IDs and rebuild ER ragdoll data. `ERMilestone5HavokTests.cs` covers ER-profile reopen, root motion, compendia, split clips via AnimationPackage, mismatches and unsupported payloads. Sekiro is selectable for browsing and supported static assets. Unsupported HK2016 animation payloads return a diagnostic. |
+| M5.6 | Numeric filtering admitted malformed attacks and invalid judges. The original VFX option remapped zero of two test events. Reassigning TAE IDs by traversal order could change split slots. | `ERCrossGameCharacterPortService.Tae.cs` and `ERMilestone5TaeTests.cs` use ER event layouts and group definitions, check event times and parameter sizes, preserve split slots, and report fallback or stripped events. The integration test reopens reversed-order `a00/a01` at IDs 5000000/5000001. AI uses melee TAE events with a matching clip. |
+| M5.7 | The allocator missed orphan animation files and could return an unchecked ID after exhaustion. A soldier template used the wrong attack family. Asset Tab drops used -1 for both params and the profile guessed custom IDs. Empty attack lists produced nonexistent clips. | `ERPortedEnemy.cs`, the character service, `ERAssetPlacementService.cs`, `ERCharacterAttackScriptService.cs` and `ERLuaScriptService.cs` protect file and row IDs, follow the template's actual variation, persist selected IDs in `.smithbox/er_ports/cNNNN.json`, replace inherited model mask bits and generate a registered Lua 5.0 goal. `ERMilestone5Tests.Gameplay.cs` reopens regulation, MSBE, the goal, HKS/behavior data, animation, TAE, sound, VFX, behavior, attack and body DummyPoly references. Separate source tests cover exhaustion and empty attack lists. |
+| Recovery | A bad animation binder left two texture files. A headless logger exception also hid the cause. | `ERPortFileBatch.cs` reopens binders and stages the set with byte checks, then replaces files with rollback backups. Only affected rows are published to the live ParamBank. Tests obstruct the script directory, lock the last Lua target on overwrite, compare all prior bytes, retain an unrelated unsaved edit, verify the original source, and repeat an authorized overwrite without duplicate NPC rows. The editor reports a later placement failure separately from the saved import. The final file installation and live bank update run on the editor thread. The pause for large imports has not been measured. |
+
+#### Format checks
+
+- The SDT reader and the signed 64-bit field at byte `0x30` in local DFLT ER mod references agree on `EventBank = 36` for Golden Age c1350 (TAE ID 201350) and Convergence c2031 (202031). The checked-in `Assets/TAE/ER/Defs/Character.xml` has no bank declaration and is accessed through the template's default key 0. Other references use 37 or -1. There is no evidence that the roadmap's 21/19 identify this header field. Keep 36 for this M5 character output. A raw-byte regression also checks SDT version `0x1000D`.
+- The 16-byte type 1 event has a signed 32-bit judge at offset 8. The samples include character sound type 1 / ID 999996016 (c1350 and c2035) and one-shot effect 200001 (c2730 and c2035). These are fallback examples. Playback, effect availability and exact visual alignment remain pending. Retained bullet events require separate verification of their BehaviorParam and Bullet references.
+- ER regulation versions 11611000 (installed) and 11730034 (checked in) have `BehaviorParam` and `AtkParam_Npc`. The latter fixture supplies the automated save/reload test. NPC 43110000 uses variation 43100, so row 243100100 links to attack 4310100. The template's hit source 0 points to a separate model. The ER enum identifies 1 as Body. The import uses body points, reports substitutions and refuses melee scaffolding without points. The test follows c8500 with overridden NPC 85000042, think 85000076, goal 850037 and animation 3000 through judge 10, behavior 285000010, attack 8500010 and the reloaded model's points.
+- Full enemy export requires a usable ER behavior template, loaded ER params and at least one supported melee attack with a matching 3000–3030 clip. The standalone ER goal replaces source Lua. Model-only exports omit gameplay data. Other movesets and in-game behavior remain unverified.
+
+#### Build record
+
+Windows x64, .NET SDK 10.0.102, MSBuild 18.0.7, runtime 10.0.2. `dotnet --info` and restore worked outside the restricted shell after service access was denied. The inventory and solution membership were checked before building. The solution omits the test projects and native loader. Each build below ran from the repository root with `dotnet build <target> -c <C>`. Columns give baseline → final results. `C` means Debug or Release.
+
+| Target | Debug | Release | Observed outputs |
+| --- | --- | --- | --- |
+| Smithbox.sln | Pass → Pass (33/33) | Pass → Pass (33/33) | `src/Smithbox.Program/bin/C-win/net10.0/` and `Smithbox.Release/Output/` |
+| Smithbox.Program | Pass → Pass | Pass → Pass | `src/Smithbox.Program/bin/C/net10.0/` |
+| Smithbox.Data | Pass → Pass | Pass → Pass | `src/Smithbox.Data/bin/C/net9.0/` |
+| Smithbox.Vulkan | Pass → Pass | Pass → Pass | `src/Smithbox.Vulkan/bin/C/net10.0/win-x64/` |
+| Smithbox.OpenGL | Pass → Pass | Pass → Pass | `src/Smithbox.OpenGL/bin/C/net10.0/win-x64/` |
+| Smithbox.Developer | Pass → Pass | Pass → Pass | `src/Smithbox.Developer/bin/C/net10.0/win-x64/` |
+| Smithbox.Updater | Pass → Pass | Pass → Pass | `src/Smithbox.Updater/bin/C/net10.0/win-x64/` |
+| Smithbox.Release | Fail → Fail | Fail → Fail | `Smithbox.Release/bin/C/net10.0/win-x64/Smithbox.Release.dll` built before the assembly step failed |
+| Smithbox.Tests | Fail → Fail | Fail → Fail | Restore failed. No test run requested for this project. |
+| Smithbox.Tests.ERWorldCreator | Pass → Pass | Pass → Pass | `src/Smithbox.Tests.ERWorldCreator/bin/C/net10.0/` |
+| Full ER suite | 62/62 → 108/108 | 62/62 → 108/108 | `dotnet test src/Smithbox.Tests.ERWorldCreator/Smithbox.Tests.ERWorldCreator.csproj -c <C>` with zero failed and zero skipped in all four runs |
+
+The solution produced all 33 expected project outputs. The solution logs recorded 150/151 warnings at baseline and 19/19 on the incremental final builds. After the file-lock retry, comparing normalized messages found no new warnings. The first post-fix ER run passed 107/107 in both configurations. The final run includes the additional empty-folder regression. Local evidence is in `../M5-verification/` under `baseline/`, `final/` (first pass), `post-smoke/` (after layout fix) and the named focused and retry logs. No general or DS3 Creator tests were run.
+
+A Debug packaging attempt while the smoke editor was open hit MSB3026, MSB3027, MSB3021 and MSB4181 on `SDL2.dll`. After closing the editor, repeating the exact standalone command produced zero warnings and only the original error. See `Debug-standalone-after-close.log`.
+
+- [!] Standalone `Smithbox.Release.csproj(101,5)` reports `Vulkan output folder not found: *Undefined*src\Smithbox.Vulkan\bin\C\net10.0\win-x64\`. The regular solution provides `SolutionDir` and assembles successfully. Separate retries from the repository root with `dotnet build Smithbox.Release/Smithbox.Release.csproj -c <C> "-p:SolutionDir=$($PWD.Path)/"` passed with zero warnings or errors in both configurations. Each produced the Vulkan, OpenGL and Updater executables in `Smithbox.Release/Output/`. Use the solution or supply that property for local packaging.
+- [!] `Smithbox.Tests.csproj` skips the missing `src/Smithbox/Smithbox.csproj` reference and fails with NU1201. It targets net9.0 while Smithbox.Program supports net10.0. Repair the obsolete reference and align the frameworks in a separate maintenance change. Both direct failures were present at baseline. Neither project file was edited.
+
+#### Editor and game verification
+
+| Check | Status | Observed |
+| --- | --- | --- |
+| Debug Vulkan editor | **Passed** | Smithbox 2.2.7 loaded the installed ER game data and created `../M5-verification/M5-smoke`. The project reopened after restart. In the default narrow Tools dock all three source choices and Auto Next Free ID were visible after the layout fix. Selecting Sekiro and scanning a blank path displayed the prompt below the button. Switching to Nightreign cleared the inline error. Auto Next Free ID showed c8500, NPC and think 85000000, goal 850000. No import files were written. |
+| Release Vulkan startup | **Passed** | The assembled application reopened the same ER project. The interactive M5 controls were checked in Debug. |
+| Headless production services | **Passed** | Generated sources, the real ER regulation fixture and a minimal ER behavior fixture exercised conversion, project writes, failure recovery, placement serialization and reload. The tests verify the generated Lua registration and references. They do not execute the game's AI engine. |
+| Real source to viewport and in-game gate | **Pending** | ER is installed. No complete DS3 architecture source and suitable DS3 or Nightreign enemy source were located. No live conversion, drag/drop, encrypted retail archive scan or game launch was performed. |
+| ERMapMounter | Untouched | Only normal application build copies were allowed. No native build or deployment was needed. |
+
+**Playtest pending.** Use a disposable copy of an ER mod with a working custom world and its existing launch configuration.
+
+1. Load the mod, open Param Editor to populate the bank and select the map in Map Editor. Open the right-hand **Tools → Authoring → ER World Creator → Cross-Game Port (M5)** tab. Choose Dark Souls 3, enter the root with the BHD/BDT pairs or the unpacked directories and select **Scan Source Folder**. A missing companion should name the missing file. Cancel a scan and verify no stale selection is offered.
+2. Select a textured DS3 prop or map piece with its material and texture packages present. Choose an unused AEG ID such as `aeg950_001`, enable **Bake hknp collision**, select the surface and port it. Look for the new ID under **Asset Tab (M2)** with the **[HKX]** filter. Drag it into the map. Check material paths, both detail levels and visibility from both sides. Save the map.
+3. Scan a DS3 or Nightreign enemy with its matching skeleton, clips, TAE and body points. Use **Auto Next Free ID**, record the NPC, think and goal IDs and choose an ER starter template. Keep Havok upgrade, TAE remapping, enemy params and the Lua goal enabled. Select **Spawn in active map**, port it and review the summary for losses. Check the enemy part's IDs, model masks, goal script, HKS, animation and attack rows. Save, close and reopen the project and map. Both placements and all recorded references should persist.
+4. Repeat with overwrite off. Expect a conflict and unchanged output. In the disposable copy, try a broken animation binder and verify no partial import. Switch back to the intact source fixture and repeat with overwrite enabled for that custom ID only. Expect a single set of rows and the original sources intact.
+5. Load the mod with its existing ModEngine configuration and travel to that map. Check the prop's texture at near and far distances, player and camera collision, and visibility after leaving and returning. Check the enemy's model, idle, locomotion, root motion, attack timing, hit registration, effects, sound and death physics. Quit and reload. Record the source IDs, map, generated IDs, fallback warnings and observed results.
+
+**Handoff.** M5 is awaiting review. The remaining acceptance check needs the source data above. M6 is the next proposal only. Its legacy format support, channel conversion, wider animation and event translation, and Port Report and Auto-Repair workflow have not been started. Wait for explicit approval.

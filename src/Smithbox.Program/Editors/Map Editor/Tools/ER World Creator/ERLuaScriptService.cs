@@ -293,7 +293,7 @@ public static class ERLuaScriptService
             .OrderBy(id => id)
             .Take(8)
             .ToList();
-        if (filteredAttacks.Count == 0)
+        if (attackAnimIds == null)
             filteredAttacks.AddRange([3000, 3001, 3002]);
 
         var sb = new StringBuilder();
@@ -311,25 +311,28 @@ public static class ERLuaScriptService
         sb.AppendLine(FormattableString.Invariant($"    local approachDist = {approachDist:F2}"));
         sb.AppendLine($"    if arg1:IsInsideTarget(TARGET_ENE_0, AI_DIR_TYPE_B, 120) and targetDist <= (meleeRange * 1.35) then");
         sb.AppendLine("        goal:AddSubGoal(GOAL_COMMON_Turn, 2.0, TARGET_ENE_0, 45)");
-        sb.AppendLine("    elseif targetDist <= meleeRange then");
-        if (filteredAttacks.Count == 1)
+        if (filteredAttacks.Count > 0)
         {
-            sb.AppendLine($"        local atkId = {filteredAttacks[0]}");
+            sb.AppendLine("    elseif targetDist <= meleeRange then");
+            if (filteredAttacks.Count == 1)
+            {
+                sb.AppendLine($"        local atkId = {filteredAttacks[0]}");
+            }
+            else
+            {
+                sb.AppendLine("        local atkList = { " + string.Join(", ", filteredAttacks) + " }");
+                sb.AppendLine($"        local atkIdx = arg1:GetRandam_Int(1, {filteredAttacks.Count})");
+                sb.AppendLine("        local atkId = atkList[atkIdx]");
+            }
+            sb.AppendLine("        goal:AddSubGoal(GOAL_COMMON_AttackTunableSpin, 10.0, atkId, TARGET_ENE_0, 999, 1.5, 90, 0, 0)");
+            sb.AppendLine("        local paceRoll = arg1:GetRandam_Int(1, 100)");
+            sb.AppendLine("        if paceRoll <= 35 then");
+            sb.AppendLine("            local sideDir = arg1:GetRandam_Int(0, 1)");
+            sb.AppendLine("            goal:AddSubGoal(GOAL_COMMON_SidewayMove, 1.5, TARGET_ENE_0, sideDir, arg1:GetRandam_Int(30, 45), true, true, -1)");
+            sb.AppendLine("        else");
+            sb.AppendLine("            goal:AddSubGoal(GOAL_COMMON_Wait, 0.5, TARGET_ENE_0, 0, 0, 0)");
+            sb.AppendLine("        end");
         }
-        else
-        {
-            sb.AppendLine("        local atkList = { " + string.Join(", ", filteredAttacks) + " }");
-            sb.AppendLine($"        local atkIdx = arg1:GetRandam_Int(1, {filteredAttacks.Count})");
-            sb.AppendLine("        local atkId = atkList[atkIdx]");
-        }
-        sb.AppendLine("        goal:AddSubGoal(GOAL_COMMON_AttackTunableSpin, 10.0, atkId, TARGET_ENE_0, 999, 1.5, 90, 0, 0)");
-        sb.AppendLine("        local paceRoll = arg1:GetRandam_Int(1, 100)");
-        sb.AppendLine("        if paceRoll <= 35 then");
-        sb.AppendLine("            local sideDir = arg1:GetRandam_Int(0, 1)");
-        sb.AppendLine("            goal:AddSubGoal(GOAL_COMMON_SidewayMove, 1.5, TARGET_ENE_0, sideDir, arg1:GetRandam_Int(30, 45), true, true, -1)");
-        sb.AppendLine("        else");
-        sb.AppendLine("            goal:AddSubGoal(GOAL_COMMON_Wait, 0.5, TARGET_ENE_0, 0, 0, 0)");
-        sb.AppendLine("        end");
         sb.AppendLine("    else");
         sb.AppendLine("        goal:AddSubGoal(GOAL_COMMON_ApproachTarget, 5.0, TARGET_ENE_0, approachDist, TARGET_SELF, false, -1)");
         sb.AppendLine("    end");

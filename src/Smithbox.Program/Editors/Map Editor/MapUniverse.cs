@@ -989,12 +989,14 @@ public class MapUniverse : IUniverse
         }
 
         if (ShouldSaveFile(map, MapFileType.MSB))
-        {
-            SaveMSB(map);
+            SaveMapStudioFile(map);
+    }
 
-            // Maps loaded after this place the saved contents of a prefab
-            Project.Handler.MapData.PrefabAssetBank?.Invalidate(map.Name);
-        }
+    internal void SaveMapStudioFile(MapContainer map)
+    {
+        SaveMSB(map);
+        // Maps loaded after this place the saved contents of a prefab
+        Project.Handler.MapData.PrefabAssetBank?.Invalidate(map.Name);
     }
 
     /// <summary>

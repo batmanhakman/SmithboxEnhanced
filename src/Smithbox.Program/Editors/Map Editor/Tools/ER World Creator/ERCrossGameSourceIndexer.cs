@@ -1,18 +1,21 @@
 using Andre.Core;
+using Andre.Core.Util;
+using Andre.Formats;
 using Andre.IO.VFS;
-using StudioCore.Application;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 
 namespace StudioCore.Editors.MapEditor.ERWorldCreator;
 
 public enum ERPortSourceGame
 {
     DS3 = 0,
-    Nightreign = 1
+    Nightreign = 1,
+    Sekiro = 2
 }
 
 public enum ERPortAssetKind
@@ -44,6 +47,22 @@ public sealed class ERPortSourceIndexResult
     public int MapPieceCount => Candidates.Count(c => c.Kind == ERPortAssetKind.MapPiece);
 }
 
+internal static class ERPortAssets
+{
+    public static string Find(params string[] segments)
+    {
+        var path = Path.Combine(segments);
+        foreach (var root in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory,
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Smithbox.Data") })
+        {
+            var file = Path.GetFullPath(Path.Combine(root, "Assets", path));
+            if (File.Exists(file))
+                return file;
+        }
+        return null;
+    }
+}
+
 public sealed class ERCrossGameSourceMount : IDisposable
 {
     public ERPortSourceGame SourceGame { get; }
@@ -58,46 +77,74 @@ public sealed class ERCrossGameSourceMount : IDisposable
         VFS = vfs;
     }
 
-    public static ERCrossGameSourceMount Open(ERPortSourceGame game, string rootDirectory)
+    public static ERCrossGameSourceMount Open(ERPortSourceGame game, string rootDirectory, CancellationToken token = default)
     {
-        if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+        token.ThrowIfCancellationRequested();
+        if (!Directory.Exists(rootDirectory))
             throw new DirectoryNotFoundException($"Source game directory does not exist: '{rootDirectory}'.");
 
-        var layers = new List<VirtualFileSystem>();
-        var realFs = new RealVirtualFileSystem(rootDirectory, false);
-        layers.Add(realFs);
-
-        var mountWarnings = new List<string>();
-        bool hasArchives = Directory.EnumerateFiles(rootDirectory, "*.bhd*", SearchOption.TopDirectoryOnly).Any();
-        if (hasArchives)
+        var (profile, dictionaryName) = game switch
         {
-            var prevCwd = Environment.CurrentDirectory;
-            try
+            ERPortSourceGame.DS3 => (Game.DS3, "DarkSouls3Dictionary.txt"),
+            ERPortSourceGame.Sekiro => (Game.SDT, "SekiroDictionary.txt"),
+            ERPortSourceGame.Nightreign => (Game.NR, "EldenRingNightreignDictionary.txt"),
+            _ => throw new ArgumentOutOfRangeException(nameof(game))
+        };
+        var warnings = new List<string>();
+        var archives = new List<BinderArchive>();
+        var loose = new RealVirtualFileSystem(rootDirectory, true);
+        try
+        {
+            foreach (var name in BinderArchive.GetArchiveNames(profile))
             {
-                // ArchiveBinderVirtualFileSystem resolves "Assets/UXM Dictionaries/..." relative to CWD
-                var assetsParent = FindAssetsParentDirectory();
-                if (!string.IsNullOrEmpty(assetsParent) && !Directory.Exists(Path.Combine(prevCwd, "Assets", "UXM Dictionaries")))
-                    Environment.CurrentDirectory = assetsParent;
+                token.ThrowIfCancellationRequested();
+                var bhd = Path.Combine(rootDirectory, name + ".bhd");
+                var bdt = Path.ChangeExtension(bhd, ".bdt");
+                if (!File.Exists(bhd) && !File.Exists(bdt))
+                    continue;
+                if (!File.Exists(bhd) || !File.Exists(bdt))
+                {
+                    warnings.Add($"Incomplete archive: missing {name}{(File.Exists(bhd) ? ".bdt" : ".bhd")}.");
+                    continue;
+                }
+                try
+                {
+                    if (new FileInfo(bdt).Length == 0 || new FileInfo(bhd).Length < 4)
+                        throw new InvalidDataException("Empty or truncated archive.");
+                    archives.Add(new BinderArchive(bhd, bdt, profile));
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add($"Skipped {name}.bhd/.bdt: {ex.Message}");
+                }
+            }
 
-                var andreGame = game == ERPortSourceGame.DS3 ? Game.DS3 : Game.NR;
-                var archiveFs = ArchiveBinderVirtualFileSystem.FromGameFolder(rootDirectory, andreGame);
-                layers.Add(archiveFs);
-            }
-            catch (Exception ex)
+            VirtualFileSystem fs = loose;
+            if (archives.Count != 0)
             {
-                mountWarnings.Add($"Archive BHD/BDT mount skipped ({ex.Message}); scanning loose files only.");
+                token.ThrowIfCancellationRequested();
+                var path = ERPortAssets.Find("UXM Dictionaries", dictionaryName);
+                if (path == null)
+                    throw new FileNotFoundException($"Restore Assets/UXM Dictionaries/{dictionaryName} to browse packed files.");
+                var dictionary = new BhdDictionary(File.ReadAllText(path), profile.AsBhdGame().Value);
+                var packed = new ArchiveBinderVirtualFileSystem(archives.ToArray(), dictionary);
+                token.ThrowIfCancellationRequested();
+                fs = new CompundVirtualFileSystem([loose, packed]);
+                // Compound VFS normally borrows the project's layers. This mount owns both.
+                fs.AddDisposable(packed);
+                fs.AddDisposable(loose);
             }
-            finally
-            {
-                if (Environment.CurrentDirectory != prevCwd)
-                    Environment.CurrentDirectory = prevCwd;
-            }
+            var mount = new ERCrossGameSourceMount(game, rootDirectory, fs);
+            mount.MountWarnings.AddRange(warnings);
+            return mount;
         }
-
-        var compound = layers.Count == 1 ? layers[0] : new CompundVirtualFileSystem(layers);
-        var mount = new ERCrossGameSourceMount(game, rootDirectory, compound);
-        mount.MountWarnings.AddRange(mountWarnings);
-        return mount;
+        catch
+        {
+            foreach (var archive in archives)
+                archive.Dispose();
+            loose.Dispose();
+            throw;
+        }
     }
 
     public byte[] ReadFileBytes(string vfsPath)
@@ -126,34 +173,11 @@ public sealed class ERCrossGameSourceMount : IDisposable
     {
         VFS.Dispose();
     }
-
-    private static string FindAssetsParentDirectory()
-    {
-        string[] candidates =
-        [
-            AppContext.BaseDirectory,
-            Directory.GetCurrentDirectory(),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Smithbox.Data")),
-            @"e:\SmithboxEnhanced\src\Smithbox.Data"
-        ];
-
-        foreach (var dir in candidates)
-        {
-            if (Directory.Exists(Path.Combine(dir, "Assets", "UXM Dictionaries")))
-                return dir;
-        }
-
-        return null;
-    }
 }
 
-/// <summary>
-/// Milestone 5 (M5.1): Indexes Dark Souls 3 and Elden Ring: Nightreign packed/unpacked game directories
-/// for cross-game character, static prop/AEG, and map-piece porting candidates.
-/// </summary>
 public static class ERCrossGameSourceIndexer
 {
-    public static ERPortSourceIndexResult ScanSourceDirectory(ERPortSourceGame game, string sourceDirectory)
+    public static ERPortSourceIndexResult ScanSourceDirectory(ERPortSourceGame game, string sourceDirectory, CancellationToken token = default)
     {
         var result = new ERPortSourceIndexResult
         {
@@ -161,7 +185,13 @@ public static class ERCrossGameSourceIndexer
             SourceDirectory = sourceDirectory ?? ""
         };
 
-        if (string.IsNullOrWhiteSpace(sourceDirectory) || !Directory.Exists(sourceDirectory))
+        if (string.IsNullOrWhiteSpace(sourceDirectory))
+        {
+            result.Error = $"Choose a {game} game or unpacked folder before scanning.";
+            return result;
+        }
+
+        if (!Directory.Exists(sourceDirectory))
         {
             result.Error = $"Source directory not found: '{sourceDirectory}'.";
             return result;
@@ -169,7 +199,7 @@ public static class ERCrossGameSourceIndexer
 
         try
         {
-            using var mount = ERCrossGameSourceMount.Open(game, sourceDirectory);
+            using var mount = ERCrossGameSourceMount.Open(game, sourceDirectory, token);
             result.Warnings.AddRange(mount.MountWarnings);
 
             var chrAliases = LoadAliasDictionary(game, "Characters.json");
@@ -178,20 +208,41 @@ public static class ERCrossGameSourceIndexer
 
             var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // 1. Loose files directly on disk (fast & catches custom unpacked folders)
-            ScanLooseFolder(sourceDirectory, game, mount, chrAliases, assetAliases, mapPieceAliases, result.Candidates, seenKeys);
-
-            // 2. Archive-mounted / VFS-enumerated paths (packed Data*.bdt)
-            ScanVfsDirectory(mount, "/chr", ".chrbnd.dcx", game, ERPortAssetKind.Character, chrAliases, result.Candidates, seenKeys);
-            if (game == ERPortSourceGame.DS3)
-            {
-                ScanVfsDirectory(mount, "/obj", ".objbnd.dcx", game, ERPortAssetKind.PropOrAsset, assetAliases, result.Candidates, seenKeys);
-            }
+            Scan("/chr", ".chrbnd.dcx", ERPortAssetKind.Character, chrAliases, 0);
+            if (game == ERPortSourceGame.Nightreign)
+                Scan("/asset/aeg", ".geombnd.dcx", ERPortAssetKind.PropOrAsset, assetAliases, 2);
             else
+                Scan("/obj", ".objbnd.dcx", ERPortAssetKind.PropOrAsset, assetAliases, 0);
+            Scan("/map", ".mapbnd.dcx", ERPortAssetKind.MapPiece, mapPieceAliases, 3);
+
+            void Scan(string folder, string suffix, ERPortAssetKind kind, Dictionary<string, string> aliases, int depth)
             {
-                ScanVfsSubdirectories(mount, "/asset/aeg", ".geombnd.dcx", game, ERPortAssetKind.PropOrAsset, assetAliases, result.Candidates, seenKeys);
+                token.ThrowIfCancellationRequested();
+                if (!mount.VFS.TryGetDirectory(folder, out var dir))
+                    return;
+                foreach (var file in dir.EnumerateFileNames())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!file.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var id = file[..^suffix.Length].ToLowerInvariant();
+                    if (kind == ERPortAssetKind.Character &&
+                        (id.Length != 5 || id[0] != 'c' || id == "c0000" || !id.Skip(1).All(char.IsAsciiDigit)))
+                        continue;
+                    var mapId = kind == ERPortAssetKind.MapPiece ? ExtractMapIdFromStem(id) : "";
+                    AddCandidate(result.Candidates, seenKeys, game, kind, id, $"{folder}/{file}", mapId, aliases, mount);
+                }
+                if (depth > 0)
+                    foreach (var child in dir.EnumerateDirectoryNames())
+                        Scan($"{folder}/{child}", suffix, kind, aliases, depth - 1);
             }
-            ScanMapPiecesVfs(mount, game, mapPieceAliases, result.Candidates, seenKeys);
+
+            if (result.Candidates.Count == 0)
+            {
+                result.Error = $"No {game} characters, objects or map pieces found in '{sourceDirectory}'. " +
+                    string.Join(" ", result.Warnings);
+                return result;
+            }
 
             result.Candidates.Sort((a, b) =>
             {
@@ -202,162 +253,11 @@ public static class ERCrossGameSourceIndexer
             result.Success = true;
             return result;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             result.Error = $"Failed to scan {game} directory: {ex.Message}";
             return result;
-        }
-    }
-
-    private static void ScanLooseFolder(
-        string rootDir,
-        ERPortSourceGame game,
-        ERCrossGameSourceMount mount,
-        Dictionary<string, string> chrAliases,
-        Dictionary<string, string> assetAliases,
-        Dictionary<string, string> mapPieceAliases,
-        List<ERPortCandidate> output,
-        HashSet<string> seenKeys)
-    {
-        var chrDir = Path.Combine(rootDir, "chr");
-        if (Directory.Exists(chrDir))
-        {
-            foreach (var file in Directory.EnumerateFiles(chrDir, "*.chrbnd.dcx", SearchOption.TopDirectoryOnly))
-            {
-                var fileName = Path.GetFileName(file);
-                var id = StripSuffix(fileName, ".chrbnd.dcx").ToLowerInvariant();
-                if (!id.StartsWith('c') || id == "c0000")
-                    continue;
-                AddCandidate(output, seenKeys, game, ERPortAssetKind.Character, id, $"/chr/{fileName}", "", chrAliases, mount);
-            }
-        }
-
-        if (game == ERPortSourceGame.DS3)
-        {
-            var objDir = Path.Combine(rootDir, "obj");
-            if (Directory.Exists(objDir))
-            {
-                foreach (var file in Directory.EnumerateFiles(objDir, "*.objbnd.dcx", SearchOption.TopDirectoryOnly))
-                {
-                    var fileName = Path.GetFileName(file);
-                    var id = StripSuffix(fileName, ".objbnd.dcx").ToLowerInvariant();
-                    AddCandidate(output, seenKeys, game, ERPortAssetKind.PropOrAsset, id, $"/obj/{fileName}", "", assetAliases, mount);
-                }
-            }
-        }
-        else
-        {
-            var aegDir = Path.Combine(rootDir, "asset", "aeg");
-            if (Directory.Exists(aegDir))
-            {
-                foreach (var file in Directory.EnumerateFiles(aegDir, "*.geombnd.dcx", SearchOption.AllDirectories))
-                {
-                    var rel = "/" + Path.GetRelativePath(rootDir, file).Replace('\\', '/').ToLowerInvariant();
-                    var id = StripSuffix(Path.GetFileName(file), ".geombnd.dcx").ToLowerInvariant();
-                    AddCandidate(output, seenKeys, game, ERPortAssetKind.PropOrAsset, id, rel, "", assetAliases, mount);
-                }
-            }
-        }
-
-        var mapDir = Path.Combine(rootDir, "map");
-        if (Directory.Exists(mapDir))
-        {
-            foreach (var file in Directory.EnumerateFiles(mapDir, "*.mapbnd.dcx", SearchOption.AllDirectories))
-            {
-                var rel = "/" + Path.GetRelativePath(rootDir, file).Replace('\\', '/').ToLowerInvariant();
-                var stem = StripSuffix(Path.GetFileName(file), ".mapbnd.dcx").ToLowerInvariant();
-                var mapId = ExtractMapIdFromStem(stem);
-                AddCandidate(output, seenKeys, game, ERPortAssetKind.MapPiece, stem, rel, mapId, mapPieceAliases, mount);
-            }
-        }
-    }
-
-    private static void ScanVfsDirectory(
-        ERCrossGameSourceMount mount,
-        string vfsDir,
-        string suffix,
-        ERPortSourceGame game,
-        ERPortAssetKind kind,
-        Dictionary<string, string> aliases,
-        List<ERPortCandidate> output,
-        HashSet<string> seenKeys)
-    {
-        if (!mount.VFS.TryGetDirectory(vfsDir, out var dir))
-            return;
-
-        foreach (var fileName in dir.EnumerateFileNames())
-        {
-            if (!fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var id = StripSuffix(fileName, suffix).ToLowerInvariant();
-            if (kind == ERPortAssetKind.Character && (id == "c0000" || !id.StartsWith('c')))
-                continue;
-
-            AddCandidate(output, seenKeys, game, kind, id, $"{vfsDir}/{fileName}", "", aliases, mount);
-        }
-    }
-
-    private static void ScanVfsSubdirectories(
-        ERCrossGameSourceMount mount,
-        string parentVfsDir,
-        string suffix,
-        ERPortSourceGame game,
-        ERPortAssetKind kind,
-        Dictionary<string, string> aliases,
-        List<ERPortCandidate> output,
-        HashSet<string> seenKeys)
-    {
-        if (!mount.VFS.TryGetDirectory(parentVfsDir, out var parent))
-            return;
-
-        foreach (var subName in parent.EnumerateDirectoryNames())
-        {
-            var subPath = $"{parentVfsDir}/{subName}";
-            ScanVfsDirectory(mount, subPath, suffix, game, kind, aliases, output, seenKeys);
-        }
-    }
-
-    private static void ScanMapPiecesVfs(
-        ERCrossGameSourceMount mount,
-        ERPortSourceGame game,
-        Dictionary<string, string> aliases,
-        List<ERPortCandidate> output,
-        HashSet<string> seenKeys)
-    {
-        if (!mount.VFS.TryGetDirectory("/map", out var mapRoot))
-            return;
-
-        foreach (var sub1 in mapRoot.EnumerateDirectoryNames())
-        {
-            var sub1Path = $"/map/{sub1}";
-            if (!mount.VFS.TryGetDirectory(sub1Path, out var d1))
-                continue;
-
-            foreach (var fileName in d1.EnumerateFileNames())
-            {
-                if (fileName.EndsWith(".mapbnd.dcx", StringComparison.OrdinalIgnoreCase))
-                {
-                    var stem = StripSuffix(fileName, ".mapbnd.dcx").ToLowerInvariant();
-                    AddCandidate(output, seenKeys, game, ERPortAssetKind.MapPiece, stem, $"{sub1Path}/{fileName}", sub1, aliases, mount);
-                }
-            }
-
-            foreach (var sub2 in d1.EnumerateDirectoryNames())
-            {
-                var sub2Path = $"{sub1Path}/{sub2}";
-                if (!mount.VFS.TryGetDirectory(sub2Path, out var d2))
-                    continue;
-
-                foreach (var fileName in d2.EnumerateFileNames())
-                {
-                    if (fileName.EndsWith(".mapbnd.dcx", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var stem = StripSuffix(fileName, ".mapbnd.dcx").ToLowerInvariant();
-                        AddCandidate(output, seenKeys, game, ERPortAssetKind.MapPiece, stem, $"{sub2Path}/{fileName}", sub2, aliases, mount);
-                    }
-                }
-            }
         }
     }
 
@@ -411,25 +311,17 @@ public static class ERCrossGameSourceIndexer
         return "";
     }
 
-    private static string StripSuffix(string value, string suffix) =>
-        value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
-            ? value[..^suffix.Length]
-            : value;
-
     private static Dictionary<string, string> LoadAliasDictionary(ERPortSourceGame game, string fileName)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var folder = game == ERPortSourceGame.DS3 ? "DS3" : "NR";
-
-        string[] roots =
-        [
-            Path.Combine(AppContext.BaseDirectory, "Assets", "Aliases", folder, fileName),
-            Path.Combine(Directory.GetCurrentDirectory(), "Assets", "Aliases", folder, fileName),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Smithbox.Data", "Assets", "Aliases", folder, fileName)),
-            Path.Combine(@"e:\SmithboxEnhanced\src\Smithbox.Data\Assets\Aliases", folder, fileName)
-        ];
-
-        var path = roots.FirstOrDefault(File.Exists);
+        var folder = game switch
+        {
+            ERPortSourceGame.DS3 => "DS3",
+            ERPortSourceGame.Sekiro => "SDT",
+            ERPortSourceGame.Nightreign => "NR",
+            _ => throw new ArgumentOutOfRangeException(nameof(game))
+        };
+        var path = ERPortAssets.Find("Aliases", folder, fileName);
         if (path == null)
             return dict;
 

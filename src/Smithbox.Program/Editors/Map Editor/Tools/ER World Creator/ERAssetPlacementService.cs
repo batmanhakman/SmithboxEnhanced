@@ -11,6 +11,8 @@ namespace StudioCore.Editors.MapEditor.ERWorldCreator;
 
 public sealed class ERAssetPlacementOptions
 {
+    internal Ray? EnemyDropRay { get; set; }
+    internal bool WorldSpace { get; set; }
     public Vector3 Position { get; set; }
     public Vector3 Rotation { get; set; }
     public Vector3 Scale { get; set; } = Vector3.One;
@@ -524,10 +526,13 @@ public static class ERAssetPlacementService
             case ERAssetCategory.EnemyChr:
             {
                 var chrId = entry.Id.Trim().ToLowerInvariant();
+                if (ERPortedEnemy.Read(view.Project, chrId) is { } port)
+                    return ERPortPlacement.Add(view, map, port, pos, rot, scale,
+                        options.WorldSpace, options.EnemyDropRay);
                 var partName = ERCustomShapeBuilder.AllocateUniquePartName(map, chrId);
                 int instId = AllocateNextInstanceId(map, chrId);
                 var firstCol = map.Objects.OfType<MsbEntity>().FirstOrDefault(EntityHelper.IsPartCollision)?.Name;
-                var part = BuildEnemyPart(partName, chrId, pos, rot, scale, -1, -1, firstCol, instId);
+                var part = BuildEnemyPart(partName, chrId, pos, rot, scale, collisionPartName: firstCol, instanceId: instId);
                 var entity = AddPartToMap(view, map, part, chrId);
                 result.Success = true;
                 result.PlacedPartNames.Add(partName);
@@ -596,7 +601,7 @@ public static class ERAssetPlacementService
         }
     }
 
-    private static MsbEntity AddPartToMap(MapEditorView view, MapContainer map, MSBE.Part part, string modelName)
+    internal static MsbEntity AddPartToMap(MapEditorView view, MapContainer map, MSBE.Part part, string modelName)
     {
         var entity = new MsbEntity(view.Universe, map, part, MsbEntityType.Part)
         {
@@ -614,7 +619,7 @@ public static class ERAssetPlacementService
         return entity;
     }
 
-    private static int AllocateNextInstanceId(MapContainer map, string modelName)
+    internal static int AllocateNextInstanceId(MapContainer map, string modelName)
     {
         var used = new HashSet<int>();
         foreach (var obj in map.Objects.OfType<MsbEntity>())

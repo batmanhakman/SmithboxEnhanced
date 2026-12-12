@@ -24,6 +24,8 @@ public sealed class EREnemyPlacementRequest
     public int ThinkParamId { get; set; } = 43110000;
     public int TalkId { get; set; } = -1;
     public Vector3 Position { get; set; } = new(0f, 0f, 6f);
+    public bool WorldSpace { get; set; }
+    internal EREnemyGround Ground { get; set; }
     public Vector3 Rotation { get; set; } = Vector3.Zero;
     public Vector3 Scale { get; set; } = Vector3.One;
     public string PreferredCollisionPartName { get; set; }
@@ -442,6 +444,19 @@ public static class EREnemyImporterService
 
         try
         {
+            if (ERPortedEnemy.Read(view.Project, chrId) is { } port)
+            {
+                var placement = ERPortPlacement.Add(view, map, port, request.Position, request.Rotation,
+                    request.Scale, request.WorldSpace, ground: request.Ground);
+                var placed = (MSBE.Part.Enemy)placement.PlacedEntities.Single().WrappedObject;
+                result.Success = true;
+                result.PartName = placed.Name;
+                result.ModelName = placed.ModelName;
+                result.EntityId = placed.EntityID;
+                result.CollisionPartName = placed.CollisionPartName;
+                result.Summary = placement.Message;
+                return result;
+            }
             var mapId = ERWorldCreatorConstants.NormalizeMapId(map.Name);
             var partName = ERCustomShapeBuilder.AllocateUniquePartName(map, chrId);
 
@@ -680,7 +695,7 @@ public static class EREnemyImporterService
         if (ERWorldCreatorConstants.TryParseMapId(mapId, out var aa, out var bb, out var cc, out _))
         {
             if (aa == 60 || aa == 61)
-                return 1_000_000_000u + (uint)(bb * 100 + cc) * 10_000u + 200u;
+                return (aa == 61 ? 2_000_000_000u : 1_000_000_000u) + (uint)(bb * 100 + cc) * 10_000u + 200u;
 
             return (uint)(aa * 100 + bb) * 10_000u + 200u;
         }

@@ -16,8 +16,24 @@ using Xunit;
 
 namespace Smithbox.Tests.ERWorldCreator;
 
-public class ERMilestone5Tests
+public partial class ERMilestone5Tests
 {
+    internal static PARAMDEF RequiredDef(string name)
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
+            "Smithbox.Data", "Assets", "PARAM", "ER", "Defs", name));
+        Assert.True(File.Exists(path), $"Missing required ER ParamDef '{name}' at '{path}'. Restore the checked-in Smithbox.Data fixtures.");
+        return PARAMDEF.XmlDeserialize(path);
+    }
+
+    [Fact]
+    public void RequiredDef_ReportsMissingFilenameAndSearchPath()
+    {
+        var error = Assert.Throws<Xunit.Sdk.TrueException>(() => RequiredDef("MissingFixture.xml"));
+        Assert.Contains("MissingFixture.xml", error.Message);
+        Assert.Contains(Path.Combine("Smithbox.Data", "Assets", "PARAM", "ER", "Defs"), error.Message);
+    }
+
     [Fact]
     public void SourceIndexer_ScansUnpackedDs3AndNightreignDirectories()
     {
@@ -172,7 +188,9 @@ public class ERMilestone5Tests
                 m_duration = 1.0f,
                 m_referenceFrameSamples = [Vector4.Zero, new(0, 0, 2, 0)]
             },
-            m_data = [1, 2, 3, 4]
+            m_blockOffsets = [0],
+            m_maskAndQuantizationSize = 8,
+            m_data = new byte[16].ToList()
         };
         animContainer.m_animations.Add(spline);
         animContainer.m_bindings.Add(new Havok.hk2014.hkaAnimationBinding
@@ -268,69 +286,65 @@ public class ERMilestone5Tests
         Assert.Contains(roundTripped.Animations, a => a.ID == 0 && a.AnimFileName.Equals("a000_000000.hkt", StringComparison.OrdinalIgnoreCase));
 
         // 2. Param row scaffolding test using real ER ParamDefs (including ChrModelParam)
-        var defsDir = Path.GetFullPath(@"e:\SmithboxEnhanced\src\Smithbox.Data\Assets\PARAM\ER\Defs");
-        if (Directory.Exists(defsDir))
+        var npcDef = RequiredDef("NpcParam.xml");
+        var thinkDef = RequiredDef("NpcThinkParam.xml");
+        var atkDef = RequiredDef("AtkParam.xml");
+        var chrModelDef = RequiredDef("ChrModelParam.xml");
+
+        var npcParam = new Param(npcDef);
+        var templateNpc = new Param.Row(30100000, "Banished Knight", npcParam);
+        templateNpc["behaviorVariationId"].Value.SetValue(301000);
+        npcParam.AddRow(templateNpc);
+
+        var chrModelParam = new Param(chrModelDef);
+        var templateCmp = new Param.Row(3010, "Banished Knight", chrModelParam);
+        templateCmp["modelMemoryType"].Value.SetValue((byte)3);
+        templateCmp["texMemoryType"].Value.SetValue((byte)3);
+        templateCmp["cameraDitherFadeId"].Value.SetValue((short)101);
+        templateCmp["reportAnimMemSizeMb"].Value.SetValue(12.0f);
+        chrModelParam.AddRow(templateCmp);
+
+        var thinkParam = new Param(thinkDef);
+        thinkParam.AddRow(new Param.Row(30100000, "Banished Knight", thinkParam));
+        var atkParam = new Param(atkDef);
+        atkParam.AddRow(new Param.Row(301000000, "Atk 0", atkParam));
+
+        var dict = new Dictionary<string, Param>
         {
-            var npcDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcParam.xml"));
-            var thinkDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcThinkParam.xml"));
-            var atkDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "AtkParam.xml"));
-            var chrModelDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "ChrModelParam.xml"));
+            ["NpcParam"] = npcParam,
+            ["ChrModelParam"] = chrModelParam,
+            ["NpcThinkParam"] = thinkParam,
+            ["AtkParam_Npc"] = atkParam
+        };
 
-            var npcParam = new Param(npcDef);
-            var templateNpc = new Param.Row(30100000, "Banished Knight", npcParam);
-            templateNpc["behaviorVariationId"].Value.SetValue(301000);
-            npcParam.AddRow(templateNpc);
+        // Without BehaviorParam_NPC rows for 850000, keep template's valid behaviorVariationId
+        var updated = ERCrossGameCharacterPortService.ScaffoldEnemyParams(
+            dict, "c8500", 85000000, 85000000, ERCrossGameCharacterPortService.DefaultParamTemplates[1]);
 
-            var chrModelParam = new Param(chrModelDef);
-            var templateCmp = new Param.Row(3010, "Banished Knight", chrModelParam);
-            templateCmp["modelMemoryType"].Value.SetValue((byte)3);
-            templateCmp["texMemoryType"].Value.SetValue((byte)3);
-            templateCmp["cameraDitherFadeId"].Value.SetValue((short)101);
-            templateCmp["reportAnimMemSizeMb"].Value.SetValue(12.0f);
-            chrModelParam.AddRow(templateCmp);
+        Assert.Contains("NpcParam[85000000]", updated);
+        Assert.Contains("ChrModelParam[8500]", updated);
+        Assert.Contains("NpcThinkParam[85000000]", updated);
+        var spawnedNpc = Assert.Single(npcParam.Rows, r => r.ID == 85000000);
+        Assert.Equal(301000, Convert.ToInt32(spawnedNpc["behaviorVariationId"].Value.Value));
 
-            var thinkParam = new Param(thinkDef);
-            thinkParam.AddRow(new Param.Row(30100000, "Banished Knight", thinkParam));
-            var atkParam = new Param(atkDef);
-            atkParam.AddRow(new Param.Row(301000000, "Atk 0", atkParam));
+        var spawnedCmp = Assert.Single(chrModelParam.Rows, r => r.ID == 8500);
+        Assert.Equal((byte)3, Convert.ToByte(spawnedCmp["modelMemoryType"].Value.Value));
+        Assert.Equal((byte)3, Convert.ToByte(spawnedCmp["texMemoryType"].Value.Value));
+        Assert.Equal((short)101, Convert.ToInt16(spawnedCmp["cameraDitherFadeId"].Value.Value));
+        Assert.Equal(12.0f, Convert.ToSingle(spawnedCmp["reportAnimMemSizeMb"].Value.Value));
 
-            var dict = new Dictionary<string, Param>
-            {
-                ["NpcParam"] = npcParam,
-                ["ChrModelParam"] = chrModelParam,
-                ["NpcThinkParam"] = thinkParam,
-                ["AtkParam_Npc"] = atkParam
-            };
+        // With matching BehaviorParam_NPC row for 850100, update behaviorVariationId & scaffold AtkParam_Npc
+        var behaviorDef = RequiredDef("BehaviorParam.xml");
+        var behaviorParam = new Param(behaviorDef);
+        behaviorParam.AddRow(new Param.Row(850100000, "Custom Behavior", behaviorParam));
+        dict["BehaviorParam_NPC"] = behaviorParam;
 
-            // Without BehaviorParam_NPC rows for 850000, keep template's valid behaviorVariationId
-            var updated = ERCrossGameCharacterPortService.ScaffoldEnemyParams(
-                dict, "c8500", 85000000, 85000000, ERCrossGameCharacterPortService.DefaultParamTemplates[1]);
+        var updatedMatched = ERCrossGameCharacterPortService.ScaffoldEnemyParams(
+            dict, "c8501", 85010000, 85010000, ERCrossGameCharacterPortService.DefaultParamTemplates[1]);
 
-            Assert.Contains("NpcParam[85000000]", updated);
-            Assert.Contains("ChrModelParam[8500]", updated);
-            Assert.Contains("NpcThinkParam[85000000]", updated);
-            var spawnedNpc = Assert.Single(npcParam.Rows, r => r.ID == 85000000);
-            Assert.Equal(301000, Convert.ToInt32(spawnedNpc["behaviorVariationId"].Value.Value));
-
-            var spawnedCmp = Assert.Single(chrModelParam.Rows, r => r.ID == 8500);
-            Assert.Equal((byte)3, Convert.ToByte(spawnedCmp["modelMemoryType"].Value.Value));
-            Assert.Equal((byte)3, Convert.ToByte(spawnedCmp["texMemoryType"].Value.Value));
-            Assert.Equal((short)101, Convert.ToInt16(spawnedCmp["cameraDitherFadeId"].Value.Value));
-            Assert.Equal(12.0f, Convert.ToSingle(spawnedCmp["reportAnimMemSizeMb"].Value.Value));
-
-            // With matching BehaviorParam_NPC row for 850100, update behaviorVariationId & scaffold AtkParam_Npc
-            var behaviorDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "BehaviorParam.xml"));
-            var behaviorParam = new Param(behaviorDef);
-            behaviorParam.AddRow(new Param.Row(850100000, "Custom Behavior", behaviorParam));
-            dict["BehaviorParam_NPC"] = behaviorParam;
-
-            var updatedMatched = ERCrossGameCharacterPortService.ScaffoldEnemyParams(
-                dict, "c8501", 85010000, 85010000, ERCrossGameCharacterPortService.DefaultParamTemplates[1]);
-
-            Assert.Contains("AtkParam_Npc[850100000]", updatedMatched);
-            var matchedNpc = Assert.Single(npcParam.Rows, r => r.ID == 85010000);
-            Assert.Equal(850100, Convert.ToInt32(matchedNpc["behaviorVariationId"].Value.Value));
-        }
+        Assert.Contains("AtkParam_Npc[850100000]", updatedMatched);
+        var matchedNpc = Assert.Single(npcParam.Rows, r => r.ID == 85010000);
+        Assert.Equal(850100, Convert.ToInt32(matchedNpc["behaviorVariationId"].Value.Value));
     }
 
     [Fact]
@@ -426,7 +440,23 @@ public class ERMilestone5Tests
                 new(FLVER.LayoutType.Short2, FLVER.LayoutSemantic.UV, 0)
             };
             flver.BufferLayouts.Add(layout);
-            flver.Materials.Add(new FLVER2.Material("Body", @"N:\FDP\data\Model\chr\c4354\mtd\C[AMSN].mtd", 0));
+            var body = new FLVER2.Material("#05#Body", @"N:\FDP\data\Model\chr\c4354\mtd\C[AMSN].mtd", 0);
+            body.Textures.Add(new FLVER2.Texture("g_DiffuseTexture", @"N:\FDP\c4354_a.tga", Vector2.One,
+                FLVER2.Texture.TilingType.Repeat, FLVER2.Texture.TilingType.Repeat, 0, 0, 0));
+            flver.Materials.Add(body);
+            flver.Dummies.Add(new FLVER.Dummy { ReferenceID = 10, AttachBoneIndex = 0 });
+            flver.Dummies.Add(new FLVER.Dummy { ReferenceID = 11, AttachBoneIndex = 0, Position = Vector3.UnitX });
+            var mesh = new FLVER2.Mesh { NodeIndex = 0, UseBoneWeights = true, VertexBuffers = [new(0)] };
+            foreach (var p in new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY })
+            {
+                var vertex = new FLVER.Vertex(1, 1, 0) { Position = p, Normal = Vector3.UnitZ };
+                vertex.UVs.Add(p);
+                vertex.Tangents.Add(Vector4.UnitX);
+                vertex.BoneWeights[0] = 1;
+                mesh.Vertices.Add(vertex);
+            }
+            mesh.FaceSets.Add(new FLVER2.FaceSet { Indices = [0, 1, 2] });
+            flver.Meshes.Add(mesh);
 
             var hkSkelRoot = new Havok.hk2014.hkRootLevelContainer();
             var hkSkelAnim = new Havok.hk2014.hkaAnimationContainer();
@@ -484,6 +514,20 @@ public class ERMilestone5Tests
             // Build DS3 c4354.anibnd.dcx with 2 distinct TAE files
             var tae0 = new TAE { Format = TAE.TAEFormat.DS3, ID = 4354, EventBank = 1, Flags = [0, 0, 1, 0, 0, 0, 0, 0], Animations = [] };
             var tae1 = new TAE { Format = TAE.TAEFormat.DS3, ID = 4355, EventBank = 1, Flags = [0, 0, 1, 0, 0, 0, 0, 0], Animations = [] };
+            var judge = new byte[16];
+            BitConverter.TryWriteBytes(judge.AsSpan(8), 10);
+            var melee = new TAE.EventGroup(1);
+            var sound = new TAE.EventGroup(128);
+            var effect = new TAE.EventGroup(96);
+            tae0.Animations.Add(new TAE.Animation(3000, new TAE.Animation.AnimMiniHeader.Standard(), "a000_003000.hkx")
+            {
+                EventGroups = [melee, sound, effect],
+                Events = [
+                    new TAE.Event(0.2f, 0.5f, 1, 0, judge, false) { Group = melee },
+                    new TAE.Event(0.1f, 0.2f, 128, 0, new byte[16], false) { Group = sound },
+                    new TAE.Event(0.3f, 0.5f, 96, 0, new byte[16], false) { Group = effect }
+                ]
+            });
             var aniBnd = new BND4
             {
                 Version = "07D7R6",
@@ -493,9 +537,10 @@ public class ERMilestone5Tests
                 Compression = DCX.Type.DCX_DFLT_10000_44_9
             };
             aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 1000000, @"N:\FDP\data\INTERROOT_win64\chr\c4354\hkx\skeleton.hkx", skelBytes));
-            aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 1000000020, @"N:\FDP\data\INTERROOT_win64\chr\c4354\hkx\a000_000020.hkx", skelBytes));
-            aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 5000000, @"N:\FDP\data\INTERROOT_win64\chr\c4354\tae\a00.tae", tae0.Write(DCX.Type.None)));
+            aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 1000000020, @"N:\FDP\data\INTERROOT_win64\chr\c4354\hkx\a000_000020.hkx", ERMilestone5HavokTests.Ds3Clip()));
+            aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 1000003000, @"N:\FDP\data\INTERROOT_win64\chr\c4354\hkx\a000_003000.hkx", ERMilestone5HavokTests.Ds3Clip()));
             aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 5000001, @"N:\FDP\data\INTERROOT_win64\chr\c4354\tae\a01.tae", tae1.Write(DCX.Type.None)));
+            aniBnd.Files.Add(new BinderFile(Binder.FileFlags.Flag1, 5000000, @"N:\FDP\data\INTERROOT_win64\chr\c4354\tae\a00.tae", tae0.Write(DCX.Type.None)));
             File.WriteAllBytes(Path.Combine(srcDir, "chr", "c4354.anibnd.dcx"), aniBnd.Write());
 
             // Build DS3 c4354.luabnd.dcx containing Lua 5.0 bytecode signature (\x1BLua)
@@ -517,7 +562,7 @@ public class ERMilestone5Tests
                 ProjectFS = new RealVirtualFileSystem(erProjDir, false)
             };
 
-            var res = ERCrossGameCharacterPortService.PortEnemyToEldenRing(erProject, new ERCharacterPortRequest
+            var request = new ERCharacterPortRequest
             {
                 SourceGame = ERPortSourceGame.DS3,
                 SourceDirectory = srcDir,
@@ -526,7 +571,15 @@ public class ERMilestone5Tests
                 ScaffoldParams = false,
                 AttachAiScript = true,
                 PortSourceLuaIfPresent = true
-            });
+            };
+            var aniPath = Path.Combine(srcDir, "chr", "c4354.anibnd.dcx");
+            var good = File.ReadAllBytes(aniPath);
+            File.WriteAllBytes(aniPath, [1, 2, 3]);
+            var failed = ERCrossGameCharacterPortService.PortEnemyToEldenRing(erProject, request);
+            Assert.False(failed.Success);
+            Assert.Empty(Directory.GetFiles(erProjDir, "*", SearchOption.AllDirectories));
+            File.WriteAllBytes(aniPath, good);
+            var res = ERCrossGameCharacterPortService.PortEnemyToEldenRing(erProject, request);
 
             Assert.True(res.Success, res.Error);
             Assert.Equal("/chr/c8500_h.texbnd.dcx", res.TexBndVfsPath);
@@ -574,6 +627,10 @@ public class ERMilestone5Tests
             Assert.Contains(outAniBnd.Files, f => f.ID == 1000000000 && f.Name.EndsWith("a000_000000.hkx", StringComparison.OrdinalIgnoreCase));
             var outTaes = outAniBnd.Files.Where(f => f.Name.EndsWith(".tae", StringComparison.OrdinalIgnoreCase)).ToList();
             Assert.Equal(2, outTaes.Count);
+            Assert.Equal([5000000, 5000001], outTaes.Select(t => t.ID).ToArray());
+            Assert.Equal(1, res.TaeStats.RemappedSoundCount);
+            Assert.Equal(1, res.TaeStats.RemappedVfxCount);
+            Assert.Contains(res.Warnings, w => w.Contains("a00.tae"));
             Assert.Contains(outTaes, f => f.Name.EndsWith("a00.tae", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(outTaes, f => f.Name.EndsWith("a01.tae", StringComparison.OrdinalIgnoreCase));
             var parsedTae0 = TAE.Read(outTaes[0].Bytes.ToArray());
@@ -588,6 +645,10 @@ public class ERMilestone5Tests
             var luaText = System.Text.Encoding.UTF8.GetString(luaEntry.Bytes.ToArray());
             Assert.Contains("RegisterTableGoal(850000, \"c8500_Battle\")", luaText, StringComparison.Ordinal);
             Assert.Empty(ERLuaScriptService.ValidateLuaSyntax(luaText).Where(d => d.Severity == "Error"));
+            Assert.Contains("local atkId = 3000", luaText);
+            Assert.DoesNotContain("3001", luaText);
+            Assert.False(ERCrossGameCharacterPortService.PortEnemyToEldenRing(erProject, request).Success);
+            VerifyGameplayPort(tempRoot, srcDir, good);
         }
         finally
         {
@@ -723,12 +784,8 @@ public class ERMilestone5Tests
     [Fact]
     public void CharacterPortService_SanitizesExistingNpcParamRetargetAndEnablesUsedModelMasks()
     {
-        var defsDir = Path.GetFullPath(@"e:\SmithboxEnhanced\src\Smithbox.Data\Assets\PARAM\ER\Defs");
-        if (!Directory.Exists(defsDir))
-            return;
-
-        var npcDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcParam.xml"));
-        var thinkDef = PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcThinkParam.xml"));
+        var npcDef = RequiredDef("NpcParam.xml");
+        var thinkDef = RequiredDef("NpcThinkParam.xml");
 
         var npcParam = new Param(npcDef);
         var existingNpc = new Param.Row(43540000, "Crucible Knight Old", npcParam);
@@ -991,14 +1048,10 @@ public class ERMilestone5Tests
         var gnl = LUAGNL.Read(luaBnd.Files[1].Bytes.ToArray());
         Assert.True(gnl.LongFormat);
 
-        var defsDir = Path.GetFullPath(@"e:\SmithboxEnhanced\src\Smithbox.Data\Assets\PARAM\ER\Defs");
-        if (!Directory.Exists(defsDir))
-            return;
-
-        var npcParam = new Param(PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcParam.xml")));
-        var thinkParam = new Param(PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "NpcThinkParam.xml")));
-        var behParam = new Param(PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "BehaviorParam.xml")));
-        var atkParam = new Param(PARAMDEF.XmlDeserialize(Path.Combine(defsDir, "AtkParam.xml")));
+        var npcParam = new Param(RequiredDef("NpcParam.xml"));
+        var thinkParam = new Param(RequiredDef("NpcThinkParam.xml"));
+        var behParam = new Param(RequiredDef("BehaviorParam.xml"));
+        var atkParam = new Param(RequiredDef("AtkParam.xml"));
 
         npcParam.AddRow(new Param.Row(30100000, "Banished", npcParam));
         var tmplThink = new Param.Row(30100000, "Banished AI", thinkParam);
